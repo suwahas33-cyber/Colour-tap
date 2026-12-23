@@ -242,3 +242,145 @@ class TapMarkerView(context: Context) : View(context) {
     const val MARKER_SIZE_DP = 56f
   }
 }
+
+/**
+ * Pass-through visual HUD placed around the OUTSIDE rim of the detected clock face
+ * (`clockRadius * 1.14f`) so it never overlaps the inner sampling ring (`0.30..0.56R`)
+ * while giving instant visual proof of:
+ * - Detected clock circle lock
+ * - Exact 0° (12 o'clock) target notch
+ * - Live tracking dot following the rotating clock hand
+ * - Live rotation direction badge (CW ↻ / CCW ↺)
+ */
+class ClockOverlayGuideView(context: Context) : View(context) {
+
+  private var centerX: Float = 0f
+  private var centerY: Float = 0f
+  private var outerGuideRadius: Float = 0f
+  private var handClockAngleDeg: Float? = null
+  private var direction: RotationDirection = RotationDirection.UNKNOWN
+  private var visibleLock: Boolean = false
+
+  private val dp = { value: Float ->
+    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+  }
+
+  private val guideRingPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      color = Color.parseColor("#882ECC71")
+      strokeWidth = dp(1.8f)
+      pathEffect = android.graphics.DashPathEffect(floatArrayOf(dp(6f), dp(5f)), 0f)
+    }
+
+  private val zeroTickPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      color = Color.parseColor("#FF2ECC71")
+      strokeWidth = dp(3.0f)
+      strokeCap = Paint.Cap.ROUND
+    }
+
+  private val handDotPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.FILL
+      color = Color.parseColor("#FF2F81F7")
+    }
+
+  private val handDotStrokePaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      color = Color.WHITE
+      strokeWidth = dp(1.5f)
+    }
+
+  private val labelBgPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.FILL
+      color = Color.parseColor("#CC0E1116")
+    }
+
+  private val labelTextPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#FF2ECC71")
+      textSize = dp(10.5f)
+      textAlign = Paint.Align.CENTER
+      typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+
+  fun updateLock(pivotX: Int, pivotY: Int, clockRadius: Float) {
+    centerX = pivotX.toFloat()
+    centerY = pivotY.toFloat()
+    // Keep strictly outside the clock rim & digits so MediaProjection sampling stays pure.
+    outerGuideRadius = clockRadius * 1.14f
+    visibleLock = clockRadius > 10f
+    invalidate()
+  }
+
+  fun updateHand(angleDeg: Float?, dir: RotationDirection) {
+    handClockAngleDeg = angleDeg
+    direction = dir
+    invalidate()
+  }
+
+  fun clearLock() {
+    visibleLock = false
+    handClockAngleDeg = null
+    direction = RotationDirection.UNKNOWN
+    invalidate()
+  }
+
+  override fun onDraw(canvas: Canvas) {
+    super.onDraw(canvas)
+    if (!visibleLock || outerGuideRadius <= 0f) return
+
+    val loc = IntArray(2)
+    getLocationOnScreen(loc)
+    val cx = centerX - loc[0]
+    val cy = centerY - loc[1]
+
+    // Subtle outer dashed lock circle around the detected clock face
+    canvas.drawCircle(cx, cy, outerGuideRadius, guideRingPaint)
+
+    // Bright emerald 0° (12 o'clock) indicator tick straight above the pivot
+    val zeroTopY = cy - outerGuideRadius - dp(8f)
+    val zeroBottomY = cy - outerGuideRadius + dp(4f)
+    canvas.drawLine(cx, zeroTopY, cx, zeroBottomY, zeroTickPaint)
+
+    // Live tracking dot chasing the real clock hand along the outer ring
+    val angle = handClockAngleDeg
+    if (angle != null) {
+      val rad = Math.toRadians(angle.toDouble())
+      val hx = cx + (Math.sin(rad) * outerGuideRadius).toFloat()
+      val hy = cy - (Math.cos(rad) * outerGuideRadius).toFloat()
+      canvas.drawCircle(hx, hy, dp(5.5f), handDotPaint)
+      canvas.drawCircle(hx, hy, dp(5.5f), handDotStrokePaint)
+    }
+
+    // Compact direction + angle pill strictly below the clock rim
+    val dirLabel =
+      when (direction) {
+        RotationDirection.CLOCKWISE -> "CW ↻"
+        RotationDirection.COUNTER_CLOCKWISE -> "CCW ↺"
+        RotationDirection.UNKNOWN -> "LOCKED"
+      }
+    val text =
+      if (angle != null) "$dirLabel · ${angle.toInt()}°" else dirLabel
+
+    val pillCenterY = cy + outerGuideRadius + dp(14f)
+    val textWidth = labelTextPaint.measureText(text)
+    val padX = dp(8f)
+    val halfH = dp(10f)
+    canvas.drawRoundRect(
+      cx - textWidth / 2f - padX,
+      pillCenterY - halfH,
+      cx + textWidth / 2f + padX,
+      pillCenterY + halfH,
+      dp(10f),
+      dp(10f),
+      labelBgPaint,
+    )
+    val textY = pillCenterY - (labelTextPaint.descent() + labelTextPaint.ascent()) / 2f
+    canvas.drawText(text, cx, textY, labelTextPaint)
+  }
+}

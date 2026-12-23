@@ -52,9 +52,9 @@
 
     <!-- Detection Mode -->
     <string name="label_detection_mode">Detection Mode</string>
-    <string name="mode_auto_clock">Auto 12° Zone</string>
+    <string name="mode_auto_clock">Auto 0° Clock</string>
     <string name="mode_manual_pixel">Manual Pixel</string>
-    <string name="mode_auto_clock_hint">Finds the 12 o\'clock colored target zone, tracks hand speed, and taps early to stop dead-center.</string>
+    <string name="mode_auto_clock_hint">Auto-detects the clock face (light or dark), tracks CW/CCW rotation, and stops dead-straight at 0° (12 o\'clock).</string>
     <string name="mode_manual_pixel_hint">Watches the exact RGB pixel directly inside Marker 1 for a hand transition.</string>
 
     <!-- Smart Auto-Calibrate -->
@@ -76,19 +76,19 @@
     <string name="section_telemetry">Live Sensor Readout</string>
     <string name="section_tuning">Detection Parameters</string>
     <string name="section_guide">Quick Alignment Guide</string>
-    <string name="label_marker_1">Marker 1 · Sensor</string>
+    <string name="label_marker_1">Marker 1 · 0° (12)</string>
     <string name="label_marker_2">Marker 2 · Tap Point</string>
     <string name="label_dark_threshold">Darkness Threshold (R, G, B &lt;)</string>
     <string name="label_light_threshold">Brightness Threshold (R, G, B &gt;)</string>
     <string name="label_lead_time">Predictive Lead Time</string>
-    <string name="label_lead_time_hint">Late past green? Increase (+10 ms). Early before green? Decrease (−10 ms).</string>
+    <string name="label_lead_time_hint">Stops past 0° (late)? Increase (+10 ms). Stops before 0° (early)? Decrease (−10 ms).</string>
     <string name="label_cooldown">Tap Cooldown</string>
     <string name="label_tap_duration">Tap Pulse Duration</string>
     <string name="label_taps_fired">Taps Fired</string>
-    <string name="label_sampled_rgb">Target Center RGB</string>
+    <string name="label_sampled_rgb">0° Center RGB</string>
     <string name="label_awaiting_frame">Waiting for capture</string>
-    <string name="label_zone_status">12° Zone Lock</string>
-    <string name="label_hand_tracking">Clock Hand</string>
+    <string name="label_zone_status">Clock Face Lock</string>
+    <string name="label_hand_tracking">Angle · Direction</string>
     <string name="status_zone_locked">LOCKED</string>
     <string name="status_zone_scanning">SCANNING</string>
 

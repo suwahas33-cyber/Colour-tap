@@ -48,6 +48,9 @@ class FloatingWidgetService : Service() {
   private var tapMarkerView: TapMarkerView? = null
   private var tapMarkerParams: WindowManager.LayoutParams? = null
 
+  private var clockGuideView: ClockOverlayGuideView? = null
+  private var clockGuideParams: WindowManager.LayoutParams? = null
+
   private var statusTextView: TextView? = null
   private var tapsTextView: TextView? = null
   private var startStopButton: TextView? = null
@@ -109,9 +112,12 @@ class FloatingWidgetService : Service() {
             AutoClickState.updateClockLock(geometry)
             mainHandler.post { handleClockZoneLocked(geometry) }
           },
-          onHandTelemetry = { angleDeg, speedDegPerSec ->
-            AutoClickState.updateHandTelemetry(angleDeg, speedDegPerSec)
-            mainHandler.post { updateStatusBadge() }
+          onHandTelemetry = { angleDeg, speedDegPerSec, direction ->
+            AutoClickState.updateHandTelemetry(angleDeg, speedDegPerSec, direction)
+            mainHandler.post {
+              clockGuideView?.updateHand(angleDeg, direction)
+              updateStatusBadge()
+            }
           },
           onTriggerTap = { timestampMs ->
             handleTapTrigger(timestampMs)
@@ -145,6 +151,29 @@ class FloatingWidgetService : Service() {
 
     val markerSizePx = dpToPx(SensorMarkerView.MARKER_SIZE_DP)
     val state = AutoClickState.state.value
+
+    // Full-screen non-touchable Clock Face Lock Reticle (strictly outside inner sampling band!)
+    val guideView = ClockOverlayGuideView(this)
+    val guideParams =
+      WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT,
+        overlayType,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT,
+      ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+      }
+    clockGuideView = guideView
+    clockGuideParams = guideParams
+    windowManager.addView(guideView, guideParams)
 
     // Marker 1 (Target Sensor - Red Ring / Emerald when Auto-Locked)
     val m1View = SensorMarkerView(this)
@@ -413,11 +442,14 @@ class FloatingWidgetService : Service() {
 
     if (geometry == null) {
       sensorMarkerView?.isAutoLocked = false
+      clockGuideView?.clearLock()
       updateStatusBadge()
       return
     }
 
-    // Automatically snap Marker 1 right to the exact middle of the green+yellow 12 o'clock zone!
+    clockGuideView?.updateLock(geometry.pivotX, geometry.pivotY, geometry.clockRadius)
+
+    // Automatically snap Marker 1 right to exact 0° (12 o'clock) on the detected clock face!
     sensorMarkerView?.let { v ->
       sensorMarkerParams?.let { p ->
         p.x = (geometry.zoneCenterX - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0))
@@ -476,6 +508,7 @@ class FloatingWidgetService : Service() {
     tapMarkerView?.isArmed = armed
     if (!armed) {
       sensorMarkerView?.isAutoLocked = false
+      clockGuideView?.clearLock()
     }
 
     updateStatusBadge()
@@ -499,9 +532,14 @@ class FloatingWidgetService : Service() {
           getString(R.string.floating_status_idle) to "#FFF0F4F8"
         state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && !state.isZoneLocked ->
           getString(R.string.floating_status_scanning) to "#FFF5A623"
-        state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && abs(state.angularSpeedDegPerSec) >= 28f -> {
-          val speed = abs(state.angularSpeedDegPerSec).roundToInt()
-          "LOCK ${speed}°/s" to "#FF2ECC71"
+        state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE &&
+          state.rotationDirection != RotationDirection.UNKNOWN -> {
+          val dir = if (state.rotationDirection == RotationDirection.CLOCKWISE) "CW ↻" else "CCW ↺"
+          val angle = state.currentHandAngleDeg?.roundToInt()
+          if (angle != null) "$dir ${angle}°" to "#FF2ECC71" else "$dir" to "#FF2ECC71"
+        }
+        state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && state.currentHandAngleDeg != null -> {
+          "0° LOCK ${state.currentHandAngleDeg.roundToInt()}°" to "#FF2ECC71"
         }
         state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE ->
           getString(R.string.floating_status_locked) to "#FF2ECC71"
@@ -660,9 +698,11 @@ class FloatingWidgetService : Service() {
     removeOverlayView(controlBarView)
     removeOverlayView(sensorMarkerView)
     removeOverlayView(tapMarkerView)
+    removeOverlayView(clockGuideView)
     controlBarView = null
     sensorMarkerView = null
     tapMarkerView = null
+    clockGuideView = null
 
     AutoClickState.setOverlayActive(false)
     AutoClickState.clearProjectionToken()
@@ -677,9 +717,11 @@ class FloatingWidgetService : Service() {
     removeOverlayView(controlBarView)
     removeOverlayView(sensorMarkerView)
     removeOverlayView(tapMarkerView)
+    removeOverlayView(clockGuideView)
     controlBarView = null
     sensorMarkerView = null
     tapMarkerView = null
+    clockGuideView = null
     AutoClickState.setOverlayActive(false)
     super.onDestroy()
   }

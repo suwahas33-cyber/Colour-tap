@@ -66,6 +66,7 @@ import com.example.ClickEngineState
 import com.example.DetectionMode
 import com.example.HandMode
 import com.example.R
+import com.example.RotationDirection
 import com.example.ui.theme.ArmedEmerald
 import com.example.ui.theme.ArmedEmeraldContainer
 import com.example.ui.theme.HairlineBorder
@@ -707,27 +708,29 @@ fun TelemetryReadoutCard(
           label = stringResource(R.string.label_zone_status),
           coords =
             if (state.isZoneLocked) {
-              "${stringResource(R.string.status_zone_locked)} · ${state.detectedZoneWidthPx}px"
+              val rPx = state.detectedClockRadius.roundToInt()
+              if (rPx > 0) "${stringResource(R.string.status_zone_locked)} · R:${rPx}px"
+              else stringResource(R.string.status_zone_locked)
             } else {
               stringResource(R.string.status_zone_scanning)
             },
           dotColor = if (state.isZoneLocked) ArmedEmerald else WarningAmber,
-          dotDescription = "12 o'clock zone lock status",
+          dotDescription = "Clock face 0° lock status",
           modifier = Modifier.weight(1f),
         )
         val angleText =
           state.currentHandAngleDeg?.let { "${it.roundToInt()}°" } ?: "--°"
-        val speedText =
-          if (abs(state.angularSpeedDegPerSec) >= 28f) {
-            "${abs(state.angularSpeedDegPerSec).roundToInt()}°/s"
-          } else {
-            "IDLE"
+        val dirText =
+          when (state.rotationDirection) {
+            RotationDirection.CLOCKWISE -> "CW ↻ ${abs(state.angularSpeedDegPerSec).roundToInt()}°/s"
+            RotationDirection.COUNTER_CLOCKWISE -> "CCW ↺ ${abs(state.angularSpeedDegPerSec).roundToInt()}°/s"
+            RotationDirection.UNKNOWN -> "IDLE"
           }
         CoordinateBadge(
           label = stringResource(R.string.label_hand_tracking),
-          coords = "$angleText · $speedText",
-          dotColor = if (abs(state.angularSpeedDegPerSec) >= 28f) ArmedEmerald else TapBlue,
-          dotDescription = "Clock hand angle and angular speed",
+          coords = "$angleText · $dirText",
+          dotColor = if (state.rotationDirection != RotationDirection.UNKNOWN) ArmedEmerald else TapBlue,
+          dotDescription = "Clock hand angle and rotation direction",
           modifier = Modifier.weight(1f),
         )
       }

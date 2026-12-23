@@ -28,6 +28,12 @@ enum class BackgroundType {
   DARK,
 }
 
+enum class RotationDirection {
+  UNKNOWN,
+  CLOCKWISE,
+  COUNTER_CLOCKWISE,
+}
+
 /**
  * Calibrated target-zone color range captured from a user screenshot so the
  * Auto 12° Zone detector recognizes Green, Yellow, Orange, or Red targets.
@@ -89,9 +95,11 @@ data class ClickEngineState(
   val lastBlue: Int? = null,
   val currentHandAngleDeg: Float? = null,
   val angularSpeedDegPerSec: Float = 0f,
+  val rotationDirection: RotationDirection = RotationDirection.UNKNOWN,
   val detectedZoneWidthPx: Int = 0,
   val detectedPivotX: Int = 0,
   val detectedPivotY: Int = 0,
+  val detectedClockRadius: Float = 0f,
   val tapCount: Int = 0,
   val lastTriggerTimestampMs: Long = 0L,
   val statusMessage: String? = null,
@@ -339,6 +347,8 @@ object AutoClickState {
         isZoneLocked = false,
         currentHandAngleDeg = null,
         angularSpeedDegPerSec = 0f,
+        rotationDirection = RotationDirection.UNKNOWN,
+        detectedClockRadius = 0f,
         statusMessage = message,
       )
     }
@@ -351,6 +361,7 @@ object AutoClickState {
         isZoneLocked = if (mode == DetectionMode.MANUAL_PIXEL) false else it.isZoneLocked,
         currentHandAngleDeg = if (mode == DetectionMode.MANUAL_PIXEL) null else it.currentHandAngleDeg,
         angularSpeedDegPerSec = if (mode == DetectionMode.MANUAL_PIXEL) 0f else it.angularSpeedDegPerSec,
+        rotationDirection = if (mode == DetectionMode.MANUAL_PIXEL) RotationDirection.UNKNOWN else it.rotationDirection,
       )
     }
     context.applicationContext
@@ -403,6 +414,8 @@ object AutoClickState {
         lastBlue = if (!active) null else it.lastBlue,
         currentHandAngleDeg = if (!active) null else it.currentHandAngleDeg,
         angularSpeedDegPerSec = if (!active) 0f else it.angularSpeedDegPerSec,
+        rotationDirection = if (!active) RotationDirection.UNKNOWN else it.rotationDirection,
+        detectedClockRadius = if (!active) 0f else it.detectedClockRadius,
       )
     }
   }
@@ -414,6 +427,8 @@ object AutoClickState {
         isZoneLocked = if (!monitoring) false else it.isZoneLocked,
         currentHandAngleDeg = if (!monitoring) null else it.currentHandAngleDeg,
         angularSpeedDegPerSec = if (!monitoring) 0f else it.angularSpeedDegPerSec,
+        rotationDirection = if (!monitoring) RotationDirection.UNKNOWN else it.rotationDirection,
+        detectedClockRadius = if (!monitoring) 0f else it.detectedClockRadius,
         statusMessage = if (monitoring) null else it.statusMessage,
       )
     }
@@ -422,7 +437,7 @@ object AutoClickState {
   fun updateClockLock(geometry: ClockGeometry?) {
     _state.update { current ->
       if (geometry == null) {
-        current.copy(isZoneLocked = false)
+        current.copy(isZoneLocked = false, detectedClockRadius = 0f)
       } else {
         current.copy(
           isZoneLocked = true,
@@ -431,16 +446,22 @@ object AutoClickState {
           detectedZoneWidthPx = geometry.zoneWidthPx,
           detectedPivotX = geometry.pivotX,
           detectedPivotY = geometry.pivotY,
+          detectedClockRadius = geometry.clockRadius,
         )
       }
     }
   }
 
-  fun updateHandTelemetry(angleDeg: Float?, speedDegPerSec: Float) {
+  fun updateHandTelemetry(
+    angleDeg: Float?,
+    speedDegPerSec: Float,
+    direction: RotationDirection = RotationDirection.UNKNOWN,
+  ) {
     _state.update {
       it.copy(
         currentHandAngleDeg = angleDeg,
         angularSpeedDegPerSec = speedDegPerSec,
+        rotationDirection = direction,
       )
     }
   }

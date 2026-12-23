@@ -28,7 +28,7 @@ class ScreenColorMonitor(
   private val context: Context,
   private val onColorSampled: (r: Int, g: Int, b: Int, isDark: Boolean) -> Unit,
   private val onClockZoneLocked: (geometry: ClockGeometry?) -> Unit,
-  private val onHandTelemetry: (angleDeg: Float?, speedDegPerSec: Float) -> Unit,
+  private val onHandTelemetry: (angleDeg: Float?, speedDegPerSec: Float, direction: RotationDirection) -> Unit,
   private val onTriggerTap: (timestampMs: Long) -> Unit,
   private val onProjectionStopped: () -> Unit,
 ) {
@@ -232,9 +232,9 @@ class ScreenColorMonitor(
     var geometry = lockedGeometry
     val shouldScan =
       geometry == null ||
-        (consecutiveMissedHandFrames >= 25 && now - lastZoneScanMs >= ZONE_RESCAN_INTERVAL_MS)
+        (consecutiveMissedHandFrames >= 12 && now - lastZoneScanMs >= ZONE_RESCAN_INTERVAL_MS)
 
-    if (shouldScan && now - lastZoneScanMs >= 260L) {
+    if (shouldScan && now - lastZoneScanMs >= 220L) {
       lastZoneScanMs = now
       val detected =
         ClockTargetDetector.detectClockTarget(
@@ -255,7 +255,7 @@ class ScreenColorMonitor(
         consecutiveMissedHandFrames = 0
         velocityTracker.reset()
         onClockZoneLocked(detected)
-      } else if (lockedGeometry != null && consecutiveMissedHandFrames >= 45) {
+      } else if (lockedGeometry != null && consecutiveMissedHandFrames >= 25) {
         lockedGeometry = null
         geometry = null
         onClockZoneLocked(null)
@@ -264,7 +264,7 @@ class ScreenColorMonitor(
 
     val activeGeo = geometry ?: return
 
-    // Sample the exact center pixel of the locked 12 o'clock target zone for UI telemetry.
+    // Sample the exact 0° (12 o'clock) target pixel for UI telemetry.
     val sampleOffset =
       activeGeo.zoneCenterY.coerceIn(0, height - 1) * rowStride +
         activeGeo.zoneCenterX.coerceIn(0, width - 1) * pixelStride
@@ -278,7 +278,7 @@ class ScreenColorMonitor(
       }
     }
 
-    // Track rotating hand angle along the clean inner clock ring.
+    // Track rotating hand angle in Clock Degrees (0° = straight up at 12 o'clock).
     val handAngle =
       ClockTargetDetector.detectHandAngleDeg(
         buffer = buffer,
@@ -295,7 +295,7 @@ class ScreenColorMonitor(
       consecutiveMissedHandFrames++
       if (now - lastUiUpdateMs >= UI_THROTTLE_MS) {
         lastUiUpdateMs = now
-        onHandTelemetry(null, velocityTracker.currentVelocityDegPerSec)
+        onHandTelemetry(null, velocityTracker.currentVelocityDegPerSec, velocityTracker.currentDirection)
       }
       return
     }
@@ -305,7 +305,7 @@ class ScreenColorMonitor(
       velocityTracker.updateAndShouldTrigger(
         timestampMs = now,
         currentAngleDeg = handAngle,
-        targetAngleDeg = activeGeo.targetAngleDeg,
+        targetAngleDeg = 0f,
         leadTimeMs = leadTimeMs,
       )
 
@@ -316,7 +316,7 @@ class ScreenColorMonitor(
 
     if (now - lastUiUpdateMs >= UI_THROTTLE_MS || shouldTap) {
       lastUiUpdateMs = now
-      onHandTelemetry(handAngle, velocityTracker.currentVelocityDegPerSec)
+      onHandTelemetry(handAngle, velocityTracker.currentVelocityDegPerSec, velocityTracker.currentDirection)
     }
   }
 
