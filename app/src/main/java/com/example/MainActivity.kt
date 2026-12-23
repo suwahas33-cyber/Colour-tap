@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
@@ -51,6 +52,14 @@ class MainActivity : ComponentActivity() {
       launchSystemProjectionPrompt()
     }
 
+  // Zero-permission Android Photo Picker for Smart Auto-Calibrate from Screenshot
+  private val screenshotPickerLauncher =
+    registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+      if (uri != null) {
+        viewModel.calibrateFromScreenshot(uri)
+      }
+    }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(
@@ -70,7 +79,10 @@ class MainActivity : ComponentActivity() {
           onRequestProjection = ::requestMediaProjection,
           onLaunchFloatingControl = ::launchFloatingControl,
           onStopFloatingControl = { FloatingWidgetService.stopOverlay(this) },
+          onAutoCalibrateScreenshot = ::pickScreenshotForCalibration,
+          onDismissCalibration = viewModel::dismissCalibrationSummary,
           onDetectionModeChange = viewModel::setDetectionMode,
+          onHandModeChange = viewModel::setHandMode,
           onLeadTimeChange = viewModel::setLeadTimeMs,
           onThresholdChange = viewModel::setThreshold,
           onCooldownChange = viewModel::setCooldownMs,
@@ -86,6 +98,12 @@ class MainActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     viewModel.refreshPermissions()
+  }
+
+  private fun pickScreenshotForCalibration() {
+    screenshotPickerLauncher.launch(
+      PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+    )
   }
 
   private fun openOverlaySettings() {
@@ -116,7 +134,6 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun requestMediaProjection() {
-    // Request POST_NOTIFICATIONS on Android 13+ before starting the foreground capture service.
     if (
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -149,7 +166,6 @@ class MainActivity : ComponentActivity() {
       }
       else -> {
         FloatingWidgetService.startOverlay(this)
-        // Move ColorTap to background so user immediately sees their target app underneath.
         moveTaskToBack(true)
       }
     }

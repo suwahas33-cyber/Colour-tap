@@ -2,15 +2,21 @@ package com.example
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * ViewModel exposing live auto-clicker state and safe actions to the Compose UI.
+ * ViewModel exposing live auto-clicker state, screenshot calibration, and safe
+ * actions to the Compose UI.
  */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -41,9 +47,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     AutoClickState.clearProjectionToken(app.getString(R.string.msg_projection_denied))
   }
 
+  fun calibrateFromScreenshot(uri: Uri) {
+    val app = getApplication<Application>()
+    AutoClickState.setCalibrating(true)
+
+    viewModelScope.launch {
+      val result =
+        withContext(Dispatchers.IO) {
+          runCatching { ScreenshotCalibrator.analyzeFromUri(app, uri) }.getOrNull()
+        }
+
+      AutoClickState.setCalibrating(false)
+
+      if (result == null) {
+        AutoClickState.setStatusMessage(app.getString(R.string.msg_calibration_failed))
+      } else {
+        AutoClickState.applyCalibration(app, result)
+        syncRunningServiceParams()
+        if (uiState.value.isOverlayActive) {
+          FloatingWidgetService.applyResetMarkers(app)
+        }
+      }
+    }
+  }
+
+  fun dismissCalibrationSummary() {
+    AutoClickState.clearCalibrationSummary()
+  }
+
   fun setDetectionMode(mode: DetectionMode) {
     val app = getApplication<Application>()
     AutoClickState.updateDetectionMode(app, mode)
+    syncRunningServiceParams()
+  }
+
+  fun setHandMode(mode: HandMode) {
+    val app = getApplication<Application>()
+    AutoClickState.updateHandMode(app, mode, autoAdjustThreshold = true)
     syncRunningServiceParams()
   }
 

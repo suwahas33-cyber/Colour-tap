@@ -396,6 +396,8 @@ class FloatingWidgetService : Service() {
     val state = AutoClickState.state.value
     colorMonitor?.updateParameters(
       mode = state.detectionMode,
+      handMode = state.handMode,
+      targetProfile = state.targetZoneProfile,
       x = state.marker1X,
       y = state.marker1Y,
       threshold = state.darkThreshold,

@@ -60,8 +60,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BackgroundType
+import com.example.CalibrationSummary
 import com.example.ClickEngineState
 import com.example.DetectionMode
+import com.example.HandMode
 import com.example.R
 import com.example.ui.theme.ArmedEmerald
 import com.example.ui.theme.ArmedEmeraldContainer
@@ -70,6 +73,8 @@ import com.example.ui.theme.SensorRed
 import com.example.ui.theme.TapBlue
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Close
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -415,6 +420,198 @@ private fun ModeChip(
 }
 
 @Composable
+fun HandModeToggle(
+  selectedHandMode: HandMode,
+  onHandModeSelected: (HandMode) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Column(modifier = modifier.fillMaxWidth()) {
+    Text(
+      text = stringResource(R.string.label_hand_mode),
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .clip(RoundedCornerShape(14.dp))
+          .background(MaterialTheme.colorScheme.surfaceVariant)
+          .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp))
+          .padding(4.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      ModeChip(
+        label = stringResource(R.string.mode_dark_hand),
+        selected = selectedHandMode == HandMode.DARK_HAND,
+        activeColor = SensorRed,
+        testTag = "mode_dark_hand_button",
+        onClick = { onHandModeSelected(HandMode.DARK_HAND) },
+        modifier = Modifier.weight(1f),
+      )
+      ModeChip(
+        label = stringResource(R.string.mode_light_hand),
+        selected = selectedHandMode == HandMode.LIGHT_HAND,
+        activeColor = WarningAmber,
+        testTag = "mode_light_hand_button",
+        onClick = { onHandModeSelected(HandMode.LIGHT_HAND) },
+        modifier = Modifier.weight(1f),
+      )
+    }
+  }
+}
+
+@Composable
+fun CalibrationSummaryBanner(
+  summary: CalibrationSummary,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val bgLabel =
+    stringResource(
+      if (summary.backgroundType == BackgroundType.DARK) R.string.cal_bg_dark
+      else R.string.cal_bg_light,
+    )
+  val handLabel =
+    if (summary.handMode == HandMode.LIGHT_HAND) "Light Hand Mode" else "Dark Hand Mode"
+  val thresholdLabel =
+    if (summary.handMode == HandMode.LIGHT_HAND) {
+      "RGB > ${summary.appliedThreshold}"
+    } else {
+      "RGB < ${summary.appliedThreshold}"
+    }
+
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(16.dp),
+    color = ArmedEmeraldContainer,
+    border = BorderStroke(1.dp, ArmedEmerald.copy(alpha = 0.55f)),
+  ) {
+    Column(modifier = Modifier.padding(14.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.AutoFixHigh,
+            contentDescription = null,
+            tint = ArmedEmerald,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = stringResource(R.string.cal_summary_title).uppercase(),
+            style = MaterialTheme.typography.labelMedium,
+            color = ArmedEmerald,
+          )
+        }
+        IconButton(onClick = onDismiss) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = "Dismiss calibration summary",
+            tint = ArmedEmerald,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.height(4.dp))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        SummaryItem(
+          label = stringResource(R.string.cal_bg_type),
+          value = "$bgLabel (avg ${summary.averageBackgroundRgb})",
+          modifier = Modifier.weight(1f),
+        )
+        SummaryItem(
+          label = stringResource(R.string.cal_hand_mode),
+          value = handLabel,
+          modifier = Modifier.weight(1f),
+        )
+      }
+
+      Spacer(modifier = Modifier.height(8.dp))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = stringResource(R.string.cal_target_color),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Box(
+              modifier =
+                Modifier.size(11.dp)
+                  .clip(CircleShape)
+                  .background(Color(summary.targetColorArgb))
+                  .border(1.dp, Color.White.copy(alpha = 0.6f), CircleShape),
+            )
+            Text(
+              text = summary.targetColorName,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
+        SummaryItem(
+          label = stringResource(R.string.cal_threshold),
+          value = thresholdLabel,
+          modifier = Modifier.weight(1f),
+        )
+      }
+
+      if (!summary.targetRangeText.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          text = "Saved target range: ${summary.targetRangeText}",
+          style = MaterialTheme.typography.labelSmall,
+          color = ArmedEmerald.copy(alpha = 0.9f),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun SummaryItem(
+  label: String,
+  value: String,
+  modifier: Modifier = Modifier,
+) {
+  Column(modifier = modifier) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.height(2.dp))
+    Text(
+      text = value,
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurface,
+      fontWeight = FontWeight.SemiBold,
+    )
+  }
+}
+
+@Composable
 fun TelemetryReadoutCard(
   state: ClickEngineState,
   onResetTapCount: () -> Unit,
@@ -657,9 +854,13 @@ fun ParameterSlider(
 @Composable
 fun ThresholdSpectrumBar(
   threshold: Int,
+  handMode: HandMode = HandMode.DARK_HAND,
   modifier: Modifier = Modifier,
 ) {
   val fraction = (threshold / 255f).coerceIn(0f, 1f)
+  val isLightHand = handMode == HandMode.LIGHT_HAND
+  val accentColor = if (isLightHand) WarningAmber else SensorRed
+
   Column(modifier = modifier.fillMaxWidth()) {
     Box(
       modifier =
@@ -675,12 +876,20 @@ fun ThresholdSpectrumBar(
     ) {
       Canvas(modifier = Modifier.fillMaxWidth().height(10.dp)) {
         val cutoffX = size.width * fraction
-        drawRect(
-          color = SensorRed.copy(alpha = 0.42f),
-          size = Size(cutoffX, size.height),
-        )
+        if (isLightHand) {
+          drawRect(
+            color = accentColor.copy(alpha = 0.42f),
+            topLeft = Offset(cutoffX, 0f),
+            size = Size(size.width - cutoffX, size.height),
+          )
+        } else {
+          drawRect(
+            color = accentColor.copy(alpha = 0.42f),
+            size = Size(cutoffX, size.height),
+          )
+        }
         drawLine(
-          color = SensorRed,
+          color = accentColor,
           start = Offset(cutoffX, 0f),
           end = Offset(cutoffX, size.height),
           strokeWidth = 3f,
@@ -692,16 +901,29 @@ fun ThresholdSpectrumBar(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Text(
-        text = "Triggers (< $threshold)",
-        style = MaterialTheme.typography.labelSmall,
-        color = SensorRed,
-      )
-      Text(
-        text = "Ignores (≥ $threshold)",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
+      if (isLightHand) {
+        Text(
+          text = "Ignores (≤ $threshold)",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+          text = "Triggers (> $threshold)",
+          style = MaterialTheme.typography.labelSmall,
+          color = accentColor,
+        )
+      } else {
+        Text(
+          text = "Triggers (< $threshold)",
+          style = MaterialTheme.typography.labelSmall,
+          color = accentColor,
+        )
+        Text(
+          text = "Ignores (≥ $threshold)",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
     }
   }
 }

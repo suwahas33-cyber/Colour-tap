@@ -54,8 +54,23 @@
     <string name="label_detection_mode">Detection Mode</string>
     <string name="mode_auto_clock">Auto 12° Zone</string>
     <string name="mode_manual_pixel">Manual Pixel</string>
-    <string name="mode_auto_clock_hint">Finds the green + yellow 12 o\'clock zone, tracks hand speed, and taps early to stop dead-center.</string>
-    <string name="mode_manual_pixel_hint">Watches the exact RGB pixel directly inside Marker 1 for a dark color transition.</string>
+    <string name="mode_auto_clock_hint">Finds the 12 o\'clock colored target zone, tracks hand speed, and taps early to stop dead-center.</string>
+    <string name="mode_manual_pixel_hint">Watches the exact RGB pixel directly inside Marker 1 for a hand transition.</string>
+
+    <!-- Smart Auto-Calibrate -->
+    <string name="btn_auto_calibrate">Auto-Calibrate via Screenshot</string>
+    <string name="btn_calibrating">Analyzing screenshot…</string>
+    <string name="label_hand_mode">Hand Detection Mode</string>
+    <string name="mode_dark_hand">Dark Hand (&lt;)</string>
+    <string name="mode_light_hand">Light Hand (&gt;)</string>
+    <string name="cal_summary_title">Auto-Calibration Applied</string>
+    <string name="cal_bg_type">Background</string>
+    <string name="cal_bg_dark">Dark</string>
+    <string name="cal_bg_light">Light</string>
+    <string name="cal_hand_mode">Hand Mode</string>
+    <string name="cal_target_color">Target Zone</string>
+    <string name="cal_threshold">Applied Threshold</string>
+    <string name="msg_calibration_failed">Could not analyze the selected screenshot. Please try another game screenshot.</string>
 
     <!-- Sensor / Tuning -->
     <string name="section_telemetry">Live Sensor Readout</string>
@@ -64,6 +79,7 @@
     <string name="label_marker_1">Marker 1 · Sensor</string>
     <string name="label_marker_2">Marker 2 · Tap Point</string>
     <string name="label_dark_threshold">Darkness Threshold (R, G, B &lt;)</string>
+    <string name="label_light_threshold">Brightness Threshold (R, G, B &gt;)</string>
     <string name="label_lead_time">Predictive Lead Time</string>
     <string name="label_lead_time_hint">Late past green? Increase (+10 ms). Early before green? Decrease (−10 ms).</string>
     <string name="label_cooldown">Tap Cooldown</string>

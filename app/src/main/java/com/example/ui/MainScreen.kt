@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.ClickEngineState
 import com.example.DetectionMode
+import com.example.HandMode
 import com.example.R
 import com.example.ui.theme.ArmedEmerald
 import com.example.ui.theme.HairlineBorder
@@ -72,7 +75,10 @@ fun MainScreen(
   onRequestProjection: () -> Unit,
   onLaunchFloatingControl: () -> Unit,
   onStopFloatingControl: () -> Unit,
+  onAutoCalibrateScreenshot: () -> Unit,
+  onDismissCalibration: () -> Unit,
   onDetectionModeChange: (DetectionMode) -> Unit,
+  onHandModeChange: (HandMode) -> Unit,
   onLeadTimeChange: (Long) -> Unit,
   onThresholdChange: (Int) -> Unit,
   onCooldownChange: (Long) -> Unit,
@@ -162,7 +168,10 @@ fun MainScreen(
               )
               TuningCard(
                 state = state,
+                onAutoCalibrateScreenshot = onAutoCalibrateScreenshot,
+                onDismissCalibration = onDismissCalibration,
                 onDetectionModeChange = onDetectionModeChange,
+                onHandModeChange = onHandModeChange,
                 onLeadTimeChange = onLeadTimeChange,
                 onThresholdChange = onThresholdChange,
                 onCooldownChange = onCooldownChange,
@@ -203,7 +212,10 @@ fun MainScreen(
             )
             TuningCard(
               state = state,
+              onAutoCalibrateScreenshot = onAutoCalibrateScreenshot,
+              onDismissCalibration = onDismissCalibration,
               onDetectionModeChange = onDetectionModeChange,
+              onHandModeChange = onHandModeChange,
               onLeadTimeChange = onLeadTimeChange,
               onThresholdChange = onThresholdChange,
               onCooldownChange = onCooldownChange,
@@ -447,7 +459,10 @@ private fun LaunchControlButton(
 @Composable
 private fun TuningCard(
   state: ClickEngineState,
+  onAutoCalibrateScreenshot: () -> Unit,
+  onDismissCalibration: () -> Unit,
   onDetectionModeChange: (DetectionMode) -> Unit,
+  onHandModeChange: (HandMode) -> Unit,
   onLeadTimeChange: (Long) -> Unit,
   onThresholdChange: (Int) -> Unit,
   onCooldownChange: (Long) -> Unit,
@@ -455,9 +470,68 @@ private fun TuningCard(
   onResetMarkers: () -> Unit,
 ) {
   SectionCard(title = stringResource(R.string.section_tuning)) {
+    // Smart Auto-Calibrate via Screenshot Button (Zero-permission Photo Picker)
+    Button(
+      onClick = onAutoCalibrateScreenshot,
+      enabled = !state.isCalibrating,
+      modifier = Modifier.fillMaxWidth().height(50.dp).testTag("auto_calibrate_button"),
+      shape = RoundedCornerShape(14.dp),
+      colors =
+        ButtonDefaults.buttonColors(
+          containerColor = TapBlue,
+          contentColor = Color.White,
+        ),
+    ) {
+      if (state.isCalibrating) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp),
+          strokeWidth = 2.dp,
+          color = Color.White,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = stringResource(R.string.btn_calibrating),
+          style = MaterialTheme.typography.labelMedium,
+        )
+      } else {
+        Icon(
+          imageVector = Icons.Rounded.AutoFixHigh,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = stringResource(R.string.btn_auto_calibrate),
+          style = MaterialTheme.typography.labelLarge,
+        )
+      }
+    }
+
+    AnimatedVisibility(visible = state.lastCalibration != null) {
+      state.lastCalibration?.let { summary ->
+        Column {
+          Spacer(modifier = Modifier.height(12.dp))
+          CalibrationSummaryBanner(
+            summary = summary,
+            onDismiss = onDismissCalibration,
+          )
+        }
+      }
+    }
+
+    Spacer(modifier = Modifier.height(14.dp))
+    HorizontalDivider(color = HairlineBorder)
+    Spacer(modifier = Modifier.height(14.dp))
+
     DetectionModeToggle(
       selectedMode = state.detectionMode,
       onModeSelected = onDetectionModeChange,
+    )
+    Spacer(modifier = Modifier.height(14.dp))
+
+    HandModeToggle(
+      selectedHandMode = state.handMode,
+      onHandModeSelected = onHandModeChange,
     )
     Spacer(modifier = Modifier.height(14.dp))
     HorizontalDivider(color = HairlineBorder)
@@ -484,16 +558,23 @@ private fun TuningCard(
       Spacer(modifier = Modifier.height(14.dp))
     }
 
+    val isLightHand = state.handMode == HandMode.LIGHT_HAND
     ParameterSlider(
-      label = stringResource(R.string.label_dark_threshold),
-      valueText = "< ${state.darkThreshold}",
+      label =
+        stringResource(
+          if (isLightHand) R.string.label_light_threshold else R.string.label_dark_threshold,
+        ),
+      valueText = if (isLightHand) "> ${state.darkThreshold}" else "< ${state.darkThreshold}",
       value = state.darkThreshold.toFloat(),
-      valueRange = 15f..150f,
+      valueRange = 15f..240f,
       testTag = "threshold_slider",
-      activeColor = SensorRed,
+      activeColor = if (isLightHand) WarningAmber else SensorRed,
       onValueChange = { onThresholdChange(it.roundToInt()) },
     )
-    ThresholdSpectrumBar(threshold = state.darkThreshold)
+    ThresholdSpectrumBar(
+      threshold = state.darkThreshold,
+      handMode = state.handMode,
+    )
     Spacer(modifier = Modifier.height(14.dp))
     ParameterSlider(
       label = stringResource(R.string.label_cooldown),

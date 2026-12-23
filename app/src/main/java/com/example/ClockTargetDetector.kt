@@ -10,7 +10,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Detected geometry of the rotating clock game's 12 o'clock green+yellow target
+ * Detected geometry of the rotating clock game's 12 o'clock colored target
  * zone and circular pivot center.
  */
 data class ClockGeometry(
@@ -34,14 +34,14 @@ data class ClockGeometry(
 
 /**
  * Stateless image-analysis helper calibrated to locate:
- * 1) The 12 o'clock green core flanked symmetrically by yellow/amber wings.
- * 2) The black pivot dot below the "12" label to establish exact rotation geometry.
- * 3) The rotating dark clock hand's instantaneous angle in degrees [0, 360).
+ * 1) The 12 o'clock colored target zone (Green, Yellow, Orange, or Red, honoring calibrated RGB ranges).
+ * 2) The clock pivot dot below the "12" label (supports both dark pivots on light clocks and light pivots on dark clocks).
+ * 3) The rotating clock hand's instantaneous angle in degrees [0, 360).
  */
 object ClockTargetDetector {
 
   /**
-   * Scans the RGBA_8888 ImageReader buffer to automatically find the green+yellow
+   * Scans the RGBA_8888 ImageReader buffer to automatically find the colored
    * 12 o'clock target zone, clock pivot dot, and optional bottom Start/Stop button.
    */
   fun detectClockTarget(
@@ -51,6 +51,8 @@ object ClockTargetDetector {
     pixelStride: Int,
     rowStride: Int,
     darkThreshold: Int = ClickEngineState.DEFAULT_DARK_THRESHOLD,
+    handMode: HandMode = HandMode.DARK_HAND,
+    targetProfile: TargetZoneProfile? = null,
   ): ClockGeometry? {
     if (width < 100 || height < 200 || pixelStride < 3) return null
 
@@ -63,16 +65,14 @@ object ClockTargetDetector {
     var greenCount = 0
     var greenSumX = 0L
     var greenSumY = 0L
-    var greenMinX = Int.MAX_VALUE
-    var greenMaxX = Int.MIN_VALUE
     var greenMaxY = Int.MIN_VALUE
 
-    var yellowCount = 0
-    var yellowSumX = 0L
-    var yellowSumY = 0L
-    var yellowMinX = Int.MAX_VALUE
-    var yellowMaxX = Int.MIN_VALUE
-    var yellowMaxY = Int.MIN_VALUE
+    var accentCount = 0
+    var accentSumX = 0L
+    var accentSumY = 0L
+    var accentMinX = Int.MAX_VALUE
+    var accentMaxX = Int.MIN_VALUE
+    var accentMaxY = Int.MIN_VALUE
 
     val hsv = FloatArray(3)
 
@@ -89,24 +89,20 @@ object ClockTargetDetector {
 
           if (isLikelyGreen(r, g, b)) {
             Color.RGBToHSV(r, g, b, hsv)
-            if (hsv[0] in 82f..168f && hsv[1] >= 0.34f && hsv[2] >= 0.30f) {
+            val matchesProfile = targetProfile == null || targetProfile.matchesRgb(r, g, b)
+            if (matchesProfile && hsv[0] in 82f..168f && hsv[1] >= 0.34f && hsv[2] >= 0.30f) {
               greenCount++
               greenSumX += x
               greenSumY += y
-              if (x < greenMinX) greenMinX = x
-              if (x > greenMaxX) greenMaxX = x
               if (y > greenMaxY) greenMaxY = y
             }
-          } else if (isLikelyYellowOrAmber(r, g, b)) {
-            Color.RGBToHSV(r, g, b, hsv)
-            if (hsv[0] in 16f..64f && hsv[1] >= 0.44f && hsv[2] >= 0.55f) {
-              yellowCount++
-              yellowSumX += x
-              yellowSumY += y
-              if (x < yellowMinX) yellowMinX = x
-              if (x > yellowMaxX) yellowMaxX = x
-              if (y > yellowMaxY) yellowMaxY = y
-            }
+          } else if (isLikelyAccentTarget(r, g, b, hsv, targetProfile)) {
+            accentCount++
+            accentSumX += x
+            accentSumY += y
+            if (x < accentMinX) accentMinX = x
+            if (x > accentMaxX) accentMaxX = x
+            if (y > accentMaxY) accentMaxY = y
           }
         }
         x += step
@@ -114,40 +110,51 @@ object ClockTargetDetector {
       y += step
     }
 
-    // Require yellow/amber wings around the 12 zone (green can be partially covered by the black hand!)
-    val hasYellow = yellowCount >= 18
+    val hasAccent = accentCount >= 14
     val hasGreen = greenCount >= 6
-    if (!hasYellow && !hasGreen) return null
-    if (!hasYellow) return null
+    if (!hasAccent && !hasGreen) return null
 
-    val yellowCenterX = (yellowSumX / yellowCount).toInt()
-    val yellowCenterY = (yellowSumY / yellowCount).toInt()
+    val zoneCenterX: Int
+    val zoneCenterY: Int
+    val zoneLeftX: Int
+    val zoneRightX: Int
+    val zoneBottomY: Int
 
-    // If both green and yellow are visible, ensure they belong to the same 12 o'clock cluster.
-    val greenMatchesYellow =
-      if (hasGreen) {
-        val gcx = (greenSumX / greenCount).toInt()
-        val gcy = (greenSumY / greenCount).toInt()
-        abs(gcx - yellowCenterX) <= (width * 0.12f).toInt() &&
-          abs(gcy - yellowCenterY) <= (height * 0.04f).toInt()
-      } else {
-        false
-      }
+    if (hasGreen && hasAccent) {
+      val gcx = (greenSumX / greenCount).toInt()
+      val gcy = (greenSumY / greenCount).toInt()
+      val acx = (accentSumX / accentCount).toInt()
+      val acy = (accentSumY / accentCount).toInt()
+      val clustered =
+        abs(gcx - acx) <= (width * 0.14f).toInt() &&
+          abs(gcy - acy) <= (height * 0.05f).toInt()
 
-    // Symmetrical midpoint: prefer green center when visible, else midpoint of the yellow wings.
-    val zoneCenterX =
-      if (greenMatchesYellow) {
-        ((greenSumX / greenCount).toInt() + (yellowMinX + yellowMaxX) / 2) / 2
+      if (clustered) {
+        zoneCenterX = (gcx + (accentMinX + accentMaxX) / 2) / 2
+        zoneCenterY = gcy
+        zoneLeftX = accentMinX
+        zoneRightX = accentMaxX
+        zoneBottomY = maxOf(greenMaxY, accentMaxY)
       } else {
-        (yellowMinX + yellowMaxX) / 2
+        zoneCenterX = acx
+        zoneCenterY = acy
+        zoneLeftX = accentMinX
+        zoneRightX = accentMaxX
+        zoneBottomY = accentMaxY
       }
-    val zoneCenterY =
-      if (greenMatchesYellow) {
-        (greenSumY / greenCount).toInt()
-      } else {
-        yellowCenterY
-      }
-    val zoneBottomY = if (greenMatchesYellow) maxOf(greenMaxY, yellowMaxY) else yellowMaxY
+    } else if (hasAccent) {
+      zoneCenterX = (accentMinX + accentMaxX) / 2
+      zoneCenterY = (accentSumY / accentCount).toInt()
+      zoneLeftX = accentMinX
+      zoneRightX = accentMaxX
+      zoneBottomY = accentMaxY
+    } else {
+      zoneCenterX = (greenSumX / greenCount).toInt()
+      zoneCenterY = (greenSumY / greenCount).toInt()
+      zoneLeftX = (zoneCenterX - 20).coerceAtLeast(0)
+      zoneRightX = (zoneCenterX + 20).coerceAtMost(width - 1)
+      zoneBottomY = greenMaxY
+    }
 
     val pivot =
       findClockPivot(
@@ -158,7 +165,8 @@ object ClockTargetDetector {
         rowStride = rowStride,
         zoneCenterX = zoneCenterX,
         zoneBottomY = zoneBottomY,
-        darkThreshold = darkThreshold,
+        threshold = darkThreshold,
+        handMode = handMode,
       ) ?: return null
 
     val dx = (zoneCenterX - pivot.first).toFloat()
@@ -166,7 +174,7 @@ object ClockTargetDetector {
     val clockRadius = sqrt(dx * dx + dy * dy)
     if (clockRadius < width * 0.06f || clockRadius > width * 0.48f) return null
 
-    // Sample cleanly inside the white face (0.45 * R sits well clear of the "12", "9", "3" digits).
+    // Sample cleanly inside the clock face (0.45 * R stays clear of the "12", "9", "3" digits).
     val sampleRadius = (clockRadius * 0.45f).coerceAtLeast(18f)
     val targetAngleDeg = normalizeAngleDeg((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat())
 
@@ -175,10 +183,10 @@ object ClockTargetDetector {
     return ClockGeometry(
       zoneCenterX = zoneCenterX,
       zoneCenterY = zoneCenterY,
-      zoneLeftX = yellowMinX.coerceIn(0, width - 1),
-      zoneRightX = yellowMaxX.coerceIn(0, width - 1),
+      zoneLeftX = zoneLeftX.coerceIn(0, width - 1),
+      zoneRightX = zoneRightX.coerceIn(0, width - 1),
       greenPixelCount = greenCount,
-      yellowPixelCount = yellowCount,
+      yellowPixelCount = accentCount,
       pivotX = pivot.first,
       pivotY = pivot.second,
       clockRadius = clockRadius,
@@ -190,8 +198,8 @@ object ClockTargetDetector {
   }
 
   /**
-   * Scans downward from the 12 o'clock zone, skips the "12" digit separated by
-   * white space, and finds the exact center of the circular black pivot dot.
+   * Scans downward from the 12 o'clock zone, skips the "12" label, and locates
+   * the center of the pivot dot (dark on light clocks, bright on dark clocks).
    */
   private fun findClockPivot(
     buffer: ByteBuffer,
@@ -201,9 +209,9 @@ object ClockTargetDetector {
     rowStride: Int,
     zoneCenterX: Int,
     zoneBottomY: Int,
-    darkThreshold: Int,
+    threshold: Int,
+    handMode: HandMode,
   ): Pair<Int, Int>? {
-    // Search strictly below the "12" label (~4%..14% of screen height below target bottom)
     val minY = (zoneBottomY + (height * 0.040f).toInt()).coerceIn(0, height - 1)
     val maxY = (zoneBottomY + (height * 0.145f).toInt()).coerceIn(minY, height - 1)
     val halfBandX = (width * 0.032f).toInt().coerceAtLeast(12)
@@ -217,20 +225,20 @@ object ClockTargetDetector {
 
     for (y in minY..maxY) {
       val rowOffset = y * rowStride
-      var darkPixelsInRow = 0
+      var matchingPixelsInRow = 0
       for (x in xStart..xEnd) {
         val offset = rowOffset + x * pixelStride
         if (offset + 2 < buffer.limit()) {
           val r = buffer.get(offset).toInt() and 0xFF
           val g = buffer.get(offset + 1).toInt() and 0xFF
           val b = buffer.get(offset + 2).toInt() and 0xFF
-          if (r < darkThreshold && g < darkThreshold && b < darkThreshold) {
-            darkPixelsInRow++
+          if (ClickEngineState.matchesHandColor(r, g, b, threshold, handMode)) {
+            matchingPixelsInRow++
           }
         }
       }
 
-      if (darkPixelsInRow >= 4) {
+      if (matchingPixelsInRow >= 4) {
         if (!inRun) {
           inRun = true
           currentStart = y
@@ -242,7 +250,6 @@ object ClockTargetDetector {
         if (runHeight >= 6) {
           bestRunStart = currentStart
           bestRunEnd = runEnd
-          // First substantial dark object below the white gap is the pivot dot (or pivot + vertical hand).
           break
         }
       }
@@ -257,12 +264,10 @@ object ClockTargetDetector {
     }
 
     if (bestRunStart == -1) {
-      // Fallback geometry based on standard circular clock proportions relative to yellow arc width
       val fallbackOffsetY = (height * 0.075f).toInt()
       return zoneCenterX to (zoneBottomY + fallbackOffsetY).coerceAtMost(height - 1)
     }
 
-    // Measure horizontal center of the top slice of the pivot dot (avoids downward 6 o'clock hand skew)
     val pivotTopY = bestRunStart
     val maxPivotHeight = (width * 0.032f).toInt().coerceAtLeast(18)
     val pivotBottomY = minOf(bestRunEnd, pivotTopY + maxPivotHeight)
@@ -278,7 +283,7 @@ object ClockTargetDetector {
           val r = buffer.get(offset).toInt() and 0xFF
           val g = buffer.get(offset + 1).toInt() and 0xFF
           val b = buffer.get(offset + 2).toInt() and 0xFF
-          if (r < darkThreshold && g < darkThreshold && b < darkThreshold) {
+          if (ClickEngineState.matchesHandColor(r, g, b, threshold, handMode)) {
             sumX += x
             sumY += y
             count++
@@ -294,10 +299,6 @@ object ClockTargetDetector {
     }
   }
 
-  /**
-   * Finds the optional bottom Start/Stop pill button center by locating the wide
-   * blue horizontal bar near the bottom of the screen.
-   */
   private fun findBottomActionButton(
     buffer: ByteBuffer,
     width: Int,
@@ -348,7 +349,7 @@ object ClockTargetDetector {
 
   /**
    * Samples 180 points around the clean inner clock ring (every 2 degrees) to
-   * detect the instantaneous angle of the rotating dark clock hand.
+   * detect the instantaneous angle of the rotating clock hand (dark or light).
    * Returns an angle in [0, 360) where 270° is straight up (12 o'clock).
    */
   fun detectHandAngleDeg(
@@ -358,11 +359,12 @@ object ClockTargetDetector {
     pixelStride: Int,
     rowStride: Int,
     geometry: ClockGeometry,
-    darkThreshold: Int,
+    threshold: Int,
+    handMode: HandMode = HandMode.DARK_HAND,
   ): Float? {
     val samples = 180
     val stepDeg = 2f
-    val isDark = BooleanArray(samples)
+    val isHand = BooleanArray(samples)
 
     for (i in 0 until samples) {
       val rad = (i * stepDeg) * (PI / 180.0)
@@ -373,36 +375,31 @@ object ClockTargetDetector {
         val r = buffer.get(offset).toInt() and 0xFF
         val g = buffer.get(offset + 1).toInt() and 0xFF
         val b = buffer.get(offset + 2).toInt() and 0xFF
-        isDark[i] = r < darkThreshold && g < darkThreshold && b < darkThreshold
+        isHand[i] = ClickEngineState.matchesHandColor(r, g, b, threshold, handMode)
       }
     }
 
-    // Use circular mean of dark hits only if they occupy a compact arc (clock hand width < ~35°).
     var sumSin = 0.0
     var sumCos = 0.0
-    var darkCount = 0
+    var hitCount = 0
     for (i in 0 until samples) {
-      if (isDark[i]) {
+      if (isHand[i]) {
         val rad = (i * stepDeg) * (PI / 180.0)
         sumSin += sin(rad)
         sumCos += cos(rad)
-        darkCount++
+        hitCount++
       }
     }
 
-    if (darkCount == 0 || darkCount > 24) return null
+    if (hitCount == 0 || hitCount > 24) return null
 
-    // Verify vector concentration so random scattered noise doesn't produce a bogus angle.
-    val resultant = sqrt(sumSin * sumSin + sumCos * sumCos) / darkCount
+    val resultant = sqrt(sumSin * sumSin + sumCos * sumCos) / hitCount
     if (resultant < 0.72) return null
 
     val angleDeg = (atan2(sumSin, sumCos) * 180.0 / PI).toFloat()
     return normalizeAngleDeg(angleDeg)
   }
 
-  /**
-   * Computes shortest signed angle difference (b - a) in (-180, +180].
-   */
   fun shortestAngleDiffDeg(fromDeg: Float, toDeg: Float): Float {
     var diff = (toDeg - fromDeg) % 360f
     if (diff > 180f) diff -= 360f
@@ -419,8 +416,28 @@ object ClockTargetDetector {
   private fun isLikelyGreen(r: Int, g: Int, b: Int): Boolean =
     g > r + 24 && g > b + 20 && g > 95 && r < 165
 
-  private fun isLikelyYellowOrAmber(r: Int, g: Int, b: Int): Boolean =
-    r > 170 && g > 95 && g < 235 && b < 110 && r > g - 15
+  private fun isLikelyAccentTarget(
+    r: Int,
+    g: Int,
+    b: Int,
+    hsv: FloatArray,
+    targetProfile: TargetZoneProfile?,
+  ): Boolean {
+    if (targetProfile != null) {
+      if (!targetProfile.matchesRgb(r, g, b)) return false
+      Color.RGBToHSV(r, g, b, hsv)
+      return hsv[1] >= 0.30f && hsv[2] >= 0.28f &&
+        (hsv[0] <= 68f || hsv[0] >= 342f || hsv[0] in 82f..168f)
+    }
+
+    // Default: yellow, orange, or red target accents
+    val looksWarm = r > 155 && r >= g - 15 && r > b + 40
+    if (!looksWarm) return false
+    Color.RGBToHSV(r, g, b, hsv)
+    return (hsv[0] in 15f..64f || hsv[0] <= 14f || hsv[0] >= 342f) &&
+      hsv[1] >= 0.42f &&
+      hsv[2] >= 0.45f
+  }
 }
 
 /**
@@ -444,10 +461,6 @@ class AngularVelocityTracker {
     smoothedVelocityDegPerSec = 0f
   }
 
-  /**
-   * Updates tracking with a newly sampled hand angle and returns true when the
-   * predicted tap-landing angle crosses the target 12 o'clock center.
-   */
   fun updateAndShouldTrigger(
     timestampMs: Long,
     currentAngleDeg: Float,
@@ -464,7 +477,6 @@ class AngularVelocityTracker {
     val dtMs = timestampMs - previousTimestampMs
     if (dtMs <= 2L) return false
     if (dtMs > 300L) {
-      // Stale gap (frame drop or round reset): re-seed cleanly without bogus velocity.
       previousTimestampMs = timestampMs
       previousAngleDeg = currentAngleDeg
       smoothedVelocityDegPerSec = 0f
@@ -475,7 +487,6 @@ class AngularVelocityTracker {
     val deltaAngle = ClockTargetDetector.shortestAngleDiffDeg(previousAngleDeg, currentAngleDeg)
     val instantVelocity = (deltaAngle / dtMs.toFloat()) * 1000f
 
-    // Filter out unrealistic single-frame spikes while staying super responsive to round speed-ups.
     if (abs(instantVelocity) <= 1200f) {
       smoothedVelocityDegPerSec =
         if (abs(smoothedVelocityDegPerSec) < 5f) {
@@ -488,21 +499,18 @@ class AngularVelocityTracker {
     previousTimestampMs = timestampMs
     previousAngleDeg = currentAngleDeg
 
-    // Only fire once the hand is genuinely spinning (prevents tapping while stationary between rounds).
     val speed = abs(smoothedVelocityDegPerSec)
     if (speed < MIN_MOVING_SPEED_DEG_PER_SEC) {
       previousPredictedOffsetDeg = ClockTargetDetector.shortestAngleDiffDeg(targetAngleDeg, currentAngleDeg)
       return false
     }
 
-    // Predict where the hand will be when the gesture actually lands after leadTimeMs.
     val leadAngleDeg = smoothedVelocityDegPerSec * (leadTimeMs.coerceIn(0L, 180L) / 1000f)
     val predictedAngleDeg = ClockTargetDetector.normalizeAngleDeg(currentAngleDeg + leadAngleDeg)
     val predictedOffsetDeg = ClockTargetDetector.shortestAngleDiffDeg(targetAngleDeg, predictedAngleDeg)
 
     val crossedTarget =
       if (!previousPredictedOffsetDeg.isNaN()) {
-        // Guard against wrap-around discontinuity at ±180° (opposite 6 o'clock side of circle).
         val nearTarget = abs(predictedOffsetDeg) < 60f && abs(previousPredictedOffsetDeg) < 60f
         if (nearTarget) {
           if (smoothedVelocityDegPerSec > 0f) {
@@ -517,7 +525,6 @@ class AngularVelocityTracker {
         false
       }
 
-    // Dynamic fallback catch if a single frame steps slightly past center within the green window.
     val tightHit =
       abs(predictedOffsetDeg) <= 4.5f &&
         (smoothedVelocityDegPerSec > 0f && predictedOffsetDeg >= -2f ||

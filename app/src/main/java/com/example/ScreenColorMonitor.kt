@@ -40,6 +40,8 @@ class ScreenColorMonitor(
 
   @Volatile private var isSampling: Boolean = false
   @Volatile private var detectionMode: DetectionMode = DetectionMode.AUTO_CLOCK_ZONE
+  @Volatile private var handMode: HandMode = HandMode.DARK_HAND
+  @Volatile private var targetProfile: TargetZoneProfile? = null
   @Volatile private var targetX: Int = 0
   @Volatile private var targetY: Int = 0
   @Volatile private var darkThreshold: Int = ClickEngineState.DEFAULT_DARK_THRESHOLD
@@ -135,14 +137,18 @@ class ScreenColorMonitor(
 
   fun updateParameters(
     mode: DetectionMode,
+    handMode: HandMode,
+    targetProfile: TargetZoneProfile?,
     x: Int,
     y: Int,
     threshold: Int,
     cooldownMs: Long,
     leadTimeMs: Long,
   ) {
-    if (detectionMode != mode) {
+    if (detectionMode != mode || this.handMode != handMode || this.targetProfile != targetProfile) {
       detectionMode = mode
+      this.handMode = handMode
+      this.targetProfile = targetProfile
       lockedGeometry = null
       velocityTracker.reset()
       consecutiveMissedHandFrames = 0
@@ -151,7 +157,7 @@ class ScreenColorMonitor(
     }
     targetX = x
     targetY = y
-    darkThreshold = threshold.coerceIn(15, 150)
+    darkThreshold = threshold.coerceIn(15, 240)
     this.cooldownMs = cooldownMs.coerceIn(100L, 2000L)
     this.leadTimeMs = leadTimeMs.coerceIn(0L, 150L)
   }
@@ -238,6 +244,8 @@ class ScreenColorMonitor(
           pixelStride = pixelStride,
           rowStride = rowStride,
           darkThreshold = darkThreshold,
+          handMode = handMode,
+          targetProfile = targetProfile,
         )
       if (detected != null) {
         geometry = detected
@@ -256,7 +264,7 @@ class ScreenColorMonitor(
 
     val activeGeo = geometry ?: return
 
-    // Sample the exact center pixel of the locked green+yellow 12 o'clock zone for UI telemetry.
+    // Sample the exact center pixel of the locked 12 o'clock target zone for UI telemetry.
     val sampleOffset =
       activeGeo.zoneCenterY.coerceIn(0, height - 1) * rowStride +
         activeGeo.zoneCenterX.coerceIn(0, width - 1) * pixelStride
@@ -264,13 +272,13 @@ class ScreenColorMonitor(
       val r = buffer.get(sampleOffset).toInt() and 0xFF
       val g = buffer.get(sampleOffset + 1).toInt() and 0xFF
       val b = buffer.get(sampleOffset + 2).toInt() and 0xFF
-      val isDark = r < darkThreshold && g < darkThreshold && b < darkThreshold
+      val isTriggered = ClickEngineState.matchesHandColor(r, g, b, darkThreshold, handMode)
       if (now - lastUiUpdateMs >= UI_THROTTLE_MS) {
-        onColorSampled(r, g, b, isDark)
+        onColorSampled(r, g, b, isTriggered)
       }
     }
 
-    // Track rotating black hand angle along the clean white inner ring.
+    // Track rotating hand angle along the clean inner clock ring.
     val handAngle =
       ClockTargetDetector.detectHandAngleDeg(
         buffer = buffer,
@@ -279,7 +287,8 @@ class ScreenColorMonitor(
         pixelStride = pixelStride,
         rowStride = rowStride,
         geometry = activeGeo,
-        darkThreshold = darkThreshold,
+        threshold = darkThreshold,
+        handMode = handMode,
       )
 
     if (handAngle == null) {
@@ -329,20 +338,19 @@ class ScreenColorMonitor(
     val green = buffer.get(offset + 1).toInt() and 0xFF
     val blue = buffer.get(offset + 2).toInt() and 0xFF
 
-    val threshold = darkThreshold
-    val isDark = red < threshold && green < threshold && blue < threshold
+    val isTriggered = ClickEngineState.matchesHandColor(red, green, blue, darkThreshold, handMode)
 
-    if (now - lastUiUpdateMs >= UI_THROTTLE_MS || (isDark && !wasDarkPreviousFrame)) {
+    if (now - lastUiUpdateMs >= UI_THROTTLE_MS || (isTriggered && !wasDarkPreviousFrame)) {
       lastUiUpdateMs = now
-      onColorSampled(red, green, blue, isDark)
+      onColorSampled(red, green, blue, isTriggered)
     }
 
-    if (isDark && !wasDarkPreviousFrame && (now - lastTapTimestampMs >= cooldownMs)) {
+    if (isTriggered && !wasDarkPreviousFrame && (now - lastTapTimestampMs >= cooldownMs)) {
       lastTapTimestampMs = now
       onTriggerTap(now)
     }
 
-    wasDarkPreviousFrame = isDark
+    wasDarkPreviousFrame = isTriggered
   }
 
   fun release() {

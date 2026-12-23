@@ -8,24 +8,72 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 enum class DetectionMode {
-  /** Automatically finds the green+yellow 12 o'clock zone and predicts the black hand crossing. */
+  /** Automatically finds the 12 o'clock colored target zone and predicts the hand crossing. */
   AUTO_CLOCK_ZONE,
 
   /** Classic mode watching the exact RGB pixel under draggable Marker 1. */
   MANUAL_PIXEL,
 }
 
+enum class HandMode {
+  /** Triggers when clock hand pixels are darker than threshold (R, G, B < threshold). */
+  DARK_HAND,
+
+  /** Triggers when clock hand pixels are brighter than threshold (R, G, B > threshold). */
+  LIGHT_HAND,
+}
+
+enum class BackgroundType {
+  LIGHT,
+  DARK,
+}
+
+/**
+ * Calibrated target-zone color range captured from a user screenshot so the
+ * Auto 12° Zone detector recognizes Green, Yellow, Orange, or Red targets.
+ */
+data class TargetZoneProfile(
+  val colorName: String,
+  val colorArgb: Int,
+  val minR: Int,
+  val maxR: Int,
+  val minG: Int,
+  val maxG: Int,
+  val minB: Int,
+  val maxB: Int,
+) {
+  fun matchesRgb(r: Int, g: Int, b: Int): Boolean =
+    r in minR..maxR && g in minG..maxG && b in minB..maxB
+
+  fun rangeLabel(): String = "R:$minR–$maxR G:$minG–$maxG B:$minB–$maxB"
+}
+
+/**
+ * Summary shown to the user immediately after Smart Auto-Calibration finishes.
+ */
+data class CalibrationSummary(
+  val backgroundType: BackgroundType,
+  val averageBackgroundRgb: Int,
+  val handMode: HandMode,
+  val targetColorName: String,
+  val targetColorArgb: Int,
+  val appliedThreshold: Int,
+  val targetRangeText: String?,
+)
+
 /**
  * Immutable snapshot of the color-detection auto-clicker runtime state.
  */
 data class ClickEngineState(
   val detectionMode: DetectionMode = DetectionMode.AUTO_CLOCK_ZONE,
+  val handMode: HandMode = HandMode.DARK_HAND,
   val hasOverlayPermission: Boolean = false,
   val hasAccessibilityPermission: Boolean = false,
   val hasProjectionPermission: Boolean = false,
   val isOverlayActive: Boolean = false,
   val isMonitoring: Boolean = false,
   val isZoneLocked: Boolean = false,
+  val isCalibrating: Boolean = false,
   val marker1X: Int = 540,
   val marker1Y: Int = 966,
   val marker2X: Int = 540,
@@ -34,6 +82,8 @@ data class ClickEngineState(
   val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
   val tapDurationMs: Long = DEFAULT_TAP_DURATION_MS,
   val leadTimeMs: Long = DEFAULT_LEAD_TIME_MS,
+  val targetZoneProfile: TargetZoneProfile? = null,
+  val lastCalibration: CalibrationSummary? = null,
   val lastRed: Int? = null,
   val lastGreen: Int? = null,
   val lastBlue: Int? = null,
@@ -52,19 +102,36 @@ data class ClickEngineState(
   val hasSampledColor: Boolean
     get() = lastRed != null && lastGreen != null && lastBlue != null
 
-  val isSampleDark: Boolean
+  val isSampleTriggered: Boolean
     get() {
       val r = lastRed ?: return false
       val g = lastGreen ?: return false
       val b = lastBlue ?: return false
-      return r < darkThreshold && g < darkThreshold && b < darkThreshold
+      return matchesHandColor(r, g, b, darkThreshold, handMode)
     }
 
+  // Keep alias for any existing callers
+  val isSampleDark: Boolean
+    get() = isSampleTriggered
+
   companion object {
-    const val DEFAULT_DARK_THRESHOLD = 65
+    const val DEFAULT_DARK_THRESHOLD = 80
+    const val DEFAULT_LIGHT_THRESHOLD = 180
     const val DEFAULT_COOLDOWN_MS = 500L
     const val DEFAULT_TAP_DURATION_MS = 20L
     const val DEFAULT_LEAD_TIME_MS = 48L
+
+    fun matchesHandColor(
+      r: Int,
+      g: Int,
+      b: Int,
+      threshold: Int,
+      handMode: HandMode,
+    ): Boolean =
+      when (handMode) {
+        HandMode.DARK_HAND -> r < threshold && g < threshold && b < threshold
+        HandMode.LIGHT_HAND -> r > threshold && g > threshold && b > threshold
+      }
   }
 }
 
@@ -76,6 +143,7 @@ data class ClickEngineState(
 object AutoClickState {
   private const val PREFS_NAME = "colortap_prefs"
   private const val KEY_MODE = "detection_mode"
+  private const val KEY_HAND_MODE = "hand_mode"
   private const val KEY_MARKER_1_X = "marker_1_x"
   private const val KEY_MARKER_1_Y = "marker_1_y"
   private const val KEY_MARKER_2_X = "marker_2_x"
@@ -84,6 +152,18 @@ object AutoClickState {
   private const val KEY_COOLDOWN = "cooldown_ms"
   private const val KEY_TAP_DURATION = "tap_duration_ms"
   private const val KEY_LEAD_TIME = "lead_time_ms"
+
+  private const val KEY_CAL_HAS_PROFILE = "cal_has_profile"
+  private const val KEY_CAL_COLOR_NAME = "cal_color_name"
+  private const val KEY_CAL_COLOR_ARGB = "cal_color_argb"
+  private const val KEY_CAL_MIN_R = "cal_min_r"
+  private const val KEY_CAL_MAX_R = "cal_max_r"
+  private const val KEY_CAL_MIN_G = "cal_min_g"
+  private const val KEY_CAL_MAX_G = "cal_max_g"
+  private const val KEY_CAL_MIN_B = "cal_min_b"
+  private const val KEY_CAL_MAX_B = "cal_max_b"
+  private const val KEY_CAL_BG_TYPE = "cal_bg_type"
+  private const val KEY_CAL_BG_AVG = "cal_bg_avg"
 
   private val _state = MutableStateFlow(ClickEngineState())
   val state: StateFlow<ClickEngineState> = _state.asStateFlow()
@@ -99,10 +179,8 @@ object AutoClickState {
   fun loadPreferences(context: Context, screenWidth: Int, screenHeight: Int) {
     val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val defaultM1X = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
-    // Placed at the 12 o'clock green+yellow zone height (~41.3% of screen height)
     val defaultM1Y = (screenHeight * 0.413f).toInt().coerceAtLeast(200)
     val defaultM2X = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
-    // Placed at the bottom Start/Stop pill button (~84% of screen height)
     val defaultM2Y = (screenHeight * 0.84f).toInt().coerceAtLeast(400)
 
     if (!initializedPrefs) {
@@ -112,17 +190,60 @@ object AutoClickState {
         runCatching { DetectionMode.valueOf(savedModeName ?: "") }
           .getOrDefault(DetectionMode.AUTO_CLOCK_ZONE)
 
+      val savedHandName = prefs.getString(KEY_HAND_MODE, HandMode.DARK_HAND.name)
+      val savedHandMode =
+        runCatching { HandMode.valueOf(savedHandName ?: "") }
+          .getOrDefault(HandMode.DARK_HAND)
+
+      val savedProfile =
+        if (prefs.getBoolean(KEY_CAL_HAS_PROFILE, false)) {
+          TargetZoneProfile(
+            colorName = prefs.getString(KEY_CAL_COLOR_NAME, "Green + Yellow") ?: "Green + Yellow",
+            colorArgb = prefs.getInt(KEY_CAL_COLOR_ARGB, 0xFF5AB945.toInt()),
+            minR = prefs.getInt(KEY_CAL_MIN_R, 0),
+            maxR = prefs.getInt(KEY_CAL_MAX_R, 255),
+            minG = prefs.getInt(KEY_CAL_MIN_G, 0),
+            maxG = prefs.getInt(KEY_CAL_MAX_G, 255),
+            minB = prefs.getInt(KEY_CAL_MIN_B, 0),
+            maxB = prefs.getInt(KEY_CAL_MAX_B, 255),
+          )
+        } else {
+          null
+        }
+
+      val threshold =
+        prefs
+          .getInt(KEY_THRESHOLD, ClickEngineState.DEFAULT_DARK_THRESHOLD)
+          .coerceIn(15, 240)
+
+      val savedSummary =
+        if (prefs.contains(KEY_CAL_BG_TYPE)) {
+          val bgType =
+            runCatching {
+              BackgroundType.valueOf(prefs.getString(KEY_CAL_BG_TYPE, BackgroundType.LIGHT.name) ?: "")
+            }.getOrDefault(BackgroundType.LIGHT)
+          CalibrationSummary(
+            backgroundType = bgType,
+            averageBackgroundRgb = prefs.getInt(KEY_CAL_BG_AVG, 240),
+            handMode = savedHandMode,
+            targetColorName = savedProfile?.colorName ?: "Default Green / Yellow",
+            targetColorArgb = savedProfile?.colorArgb ?: 0xFF5AB945.toInt(),
+            appliedThreshold = threshold,
+            targetRangeText = savedProfile?.rangeLabel(),
+          )
+        } else {
+          null
+        }
+
       _state.update { current ->
         current.copy(
           detectionMode = savedMode,
+          handMode = savedHandMode,
           marker1X = prefs.getInt(KEY_MARKER_1_X, defaultM1X),
           marker1Y = prefs.getInt(KEY_MARKER_1_Y, defaultM1Y),
           marker2X = prefs.getInt(KEY_MARKER_2_X, defaultM2X),
           marker2Y = prefs.getInt(KEY_MARKER_2_Y, defaultM2Y),
-          darkThreshold =
-            prefs
-              .getInt(KEY_THRESHOLD, ClickEngineState.DEFAULT_DARK_THRESHOLD)
-              .coerceIn(15, 150),
+          darkThreshold = threshold,
           cooldownMs =
             prefs
               .getLong(KEY_COOLDOWN, ClickEngineState.DEFAULT_COOLDOWN_MS)
@@ -135,9 +256,71 @@ object AutoClickState {
             prefs
               .getLong(KEY_LEAD_TIME, ClickEngineState.DEFAULT_LEAD_TIME_MS)
               .coerceIn(0L, 150L),
+          targetZoneProfile = savedProfile,
+          lastCalibration = savedSummary,
         )
       }
     }
+  }
+
+  fun applyCalibration(context: Context, result: CalibrationResult) {
+    val summary =
+      CalibrationSummary(
+        backgroundType = result.backgroundType,
+        averageBackgroundRgb = result.averageBackgroundRgb,
+        handMode = result.handMode,
+        targetColorName = result.targetColorName,
+        targetColorArgb = result.targetColorArgb,
+        appliedThreshold = result.recommendedThreshold,
+        targetRangeText = result.targetProfile?.rangeLabel(),
+      )
+
+    _state.update { current ->
+      current.copy(
+        detectionMode = DetectionMode.AUTO_CLOCK_ZONE,
+        handMode = result.handMode,
+        darkThreshold = result.recommendedThreshold.coerceIn(15, 240),
+        targetZoneProfile = result.targetProfile,
+        lastCalibration = summary,
+        isZoneLocked = false,
+        statusMessage = null,
+      )
+    }
+
+    val editor =
+      context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_MODE, DetectionMode.AUTO_CLOCK_ZONE.name)
+        .putString(KEY_HAND_MODE, result.handMode.name)
+        .putInt(KEY_THRESHOLD, result.recommendedThreshold.coerceIn(15, 240))
+        .putString(KEY_CAL_BG_TYPE, result.backgroundType.name)
+        .putInt(KEY_CAL_BG_AVG, result.averageBackgroundRgb)
+
+    val profile = result.targetProfile
+    if (profile != null) {
+      editor
+        .putBoolean(KEY_CAL_HAS_PROFILE, true)
+        .putString(KEY_CAL_COLOR_NAME, profile.colorName)
+        .putInt(KEY_CAL_COLOR_ARGB, profile.colorArgb)
+        .putInt(KEY_CAL_MIN_R, profile.minR)
+        .putInt(KEY_CAL_MAX_R, profile.maxR)
+        .putInt(KEY_CAL_MIN_G, profile.minG)
+        .putInt(KEY_CAL_MAX_G, profile.maxG)
+        .putInt(KEY_CAL_MIN_B, profile.minB)
+        .putInt(KEY_CAL_MAX_B, profile.maxB)
+    } else {
+      editor.putBoolean(KEY_CAL_HAS_PROFILE, false)
+    }
+    editor.apply()
+  }
+
+  fun setCalibrating(calibrating: Boolean) {
+    _state.update { it.copy(isCalibrating = calibrating) }
+  }
+
+  fun clearCalibrationSummary() {
+    _state.update { it.copy(lastCalibration = null) }
   }
 
   fun setProjectionToken(resultCode: Int, data: Intent) {
@@ -174,6 +357,29 @@ object AutoClickState {
       .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
       .putString(KEY_MODE, mode.name)
+      .apply()
+  }
+
+  fun updateHandMode(context: Context, mode: HandMode, autoAdjustThreshold: Boolean = false) {
+    val currentThreshold = _state.value.darkThreshold
+    val newThreshold =
+      if (autoAdjustThreshold) {
+        when (mode) {
+          HandMode.DARK_HAND ->
+            if (currentThreshold > 130) ClickEngineState.DEFAULT_DARK_THRESHOLD else currentThreshold
+          HandMode.LIGHT_HAND ->
+            if (currentThreshold < 130) ClickEngineState.DEFAULT_LIGHT_THRESHOLD else currentThreshold
+        }
+      } else {
+        currentThreshold
+      }
+
+    _state.update { it.copy(handMode = mode, darkThreshold = newThreshold) }
+    context.applicationContext
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_HAND_MODE, mode.name)
+      .putInt(KEY_THRESHOLD, newThreshold)
       .apply()
   }
 
@@ -273,7 +479,7 @@ object AutoClickState {
   }
 
   fun updateThreshold(context: Context, threshold: Int) {
-    val clamped = threshold.coerceIn(15, 150)
+    val clamped = threshold.coerceIn(15, 240)
     _state.update { it.copy(darkThreshold = clamped) }
     context.applicationContext
       .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
