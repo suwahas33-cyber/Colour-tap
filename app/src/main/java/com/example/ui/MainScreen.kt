@@ -80,6 +80,7 @@ fun MainScreen(
   onDetectionModeChange: (DetectionMode) -> Unit,
   onHandModeChange: (HandMode) -> Unit,
   onLeadTimeChange: (Long) -> Unit,
+  onAngleOffsetChange: (Float) -> Unit,
   onThresholdChange: (Int) -> Unit,
   onCooldownChange: (Long) -> Unit,
   onTapDurationChange: (Long) -> Unit,
@@ -173,6 +174,7 @@ fun MainScreen(
                 onDetectionModeChange = onDetectionModeChange,
                 onHandModeChange = onHandModeChange,
                 onLeadTimeChange = onLeadTimeChange,
+                onAngleOffsetChange = onAngleOffsetChange,
                 onThresholdChange = onThresholdChange,
                 onCooldownChange = onCooldownChange,
                 onTapDurationChange = onTapDurationChange,
@@ -217,6 +219,7 @@ fun MainScreen(
               onDetectionModeChange = onDetectionModeChange,
               onHandModeChange = onHandModeChange,
               onLeadTimeChange = onLeadTimeChange,
+              onAngleOffsetChange = onAngleOffsetChange,
               onThresholdChange = onThresholdChange,
               onCooldownChange = onCooldownChange,
               onTapDurationChange = onTapDurationChange,
@@ -464,6 +467,7 @@ private fun TuningCard(
   onDetectionModeChange: (DetectionMode) -> Unit,
   onHandModeChange: (HandMode) -> Unit,
   onLeadTimeChange: (Long) -> Unit,
+  onAngleOffsetChange: (Float) -> Unit,
   onThresholdChange: (Int) -> Unit,
   onCooldownChange: (Long) -> Unit,
   onTapDurationChange: (Long) -> Unit,
@@ -538,20 +542,21 @@ private fun TuningCard(
     Spacer(modifier = Modifier.height(14.dp))
 
     if (state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE) {
+      val sign = if (state.angleOffsetDeg > 0.05f) "+" else ""
       ParameterSlider(
-        label = stringResource(R.string.label_lead_time),
-        valueText = "${state.leadTimeMs} ms",
-        value = state.leadTimeMs.toFloat(),
-        valueRange = 0f..150f,
-        testTag = "lead_time_slider",
+        label = stringResource(R.string.label_angle_offset),
+        valueText = "$sign${"%.1f".format(state.angleOffsetDeg)}°",
+        value = state.angleOffsetDeg,
+        valueRange = -5f..5f,
+        testTag = "angle_offset_slider",
         activeColor = ArmedEmerald,
         onValueChange = { raw ->
-          val snapped = ((raw / 2f).roundToInt() * 2L).coerceIn(0L, 150L)
-          onLeadTimeChange(snapped)
+          val snapped = ((raw * 2f).roundToInt() / 2f).coerceIn(-5f, 5f)
+          onAngleOffsetChange(snapped)
         },
       )
       Text(
-        text = stringResource(R.string.label_lead_time_hint),
+        text = stringResource(R.string.label_angle_offset_hint),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -580,11 +585,11 @@ private fun TuningCard(
       label = stringResource(R.string.label_cooldown),
       valueText = "${state.cooldownMs} ms",
       value = state.cooldownMs.toFloat(),
-      valueRange = 100f..2000f,
+      valueRange = 100f..2500f,
       testTag = "cooldown_slider",
       activeColor = TapBlue,
       onValueChange = { raw ->
-        val snapped = ((raw / 50f).roundToInt() * 50L).coerceIn(100L, 2000L)
+        val snapped = ((raw / 50f).roundToInt() * 50L).coerceIn(100L, 2500L)
         onCooldownChange(snapped)
       },
     )

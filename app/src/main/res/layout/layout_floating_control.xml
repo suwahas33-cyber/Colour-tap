@@ -5,100 +5,167 @@
     android:layout_height="wrap_content"
     android:background="@drawable/bg_floating_bar"
     android:elevation="12dp"
-    android:gravity="center_vertical"
-    android:orientation="horizontal"
+    android:orientation="vertical"
     android:paddingStart="10dp"
     android:paddingTop="6dp"
     android:paddingEnd="6dp"
     android:paddingBottom="6dp">
 
-    <!-- Drag grip & live color swatch -->
+    <!-- Top Action Row -->
     <LinearLayout
-        android:id="@+id/btn_drag_handle"
         android:layout_width="wrap_content"
-        android:layout_height="48dp"
-        android:contentDescription="@string/cd_floating_drag"
+        android:layout_height="wrap_content"
         android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="4dp"
-        android:paddingEnd="8dp">
+        android:orientation="horizontal">
 
-        <ImageView
-            android:layout_width="18dp"
-            android:layout_height="18dp"
-            android:contentDescription="@null"
-            android:src="@android:drawable/ic_menu_sort_by_size"
-            android:tint="#FF8B96A5" />
-
-        <View
-            android:id="@+id/view_color_swatch"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_color_swatch" />
-
+        <!-- Drag grip & live color swatch -->
         <LinearLayout
+            android:id="@+id/btn_drag_handle"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:orientation="vertical">
+            android:layout_height="48dp"
+            android:contentDescription="@string/cd_floating_drag"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="4dp"
+            android:paddingEnd="8dp">
 
-            <TextView
-                android:id="@+id/tv_floating_status"
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:contentDescription="@null"
+                android:src="@android:drawable/ic_menu_sort_by_size"
+                android:tint="#FF8B96A5" />
+
+            <View
+                android:id="@+id/view_color_swatch"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_color_swatch" />
+
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:letterSpacing="0.06"
-                android:text="@string/floating_status_idle"
-                android:textColor="#FFF0F4F8"
-                android:textSize="10sp"
-                android:textStyle="bold" />
+                android:layout_marginStart="6dp"
+                android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/tv_floating_taps"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:text="0 taps"
-                android:textColor="#FF8B96A5"
-                android:textSize="9sp" />
+                <TextView
+                    android:id="@+id/tv_floating_status"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.06"
+                    android:text="@string/floating_status_idle"
+                    android:textColor="#FFF0F4F8"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tv_floating_taps"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="0 taps"
+                    android:textColor="#FF8B96A5"
+                    android:textSize="9sp" />
+            </LinearLayout>
         </LinearLayout>
+
+        <!-- Primary Start / Stop Toggle Button -->
+        <TextView
+            android:id="@+id/btn_start_stop"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_btn_start"
+            android:clickable="true"
+            android:contentDescription="@string/cd_floating_start_stop"
+            android:focusable="true"
+            android:gravity="center"
+            android:minWidth="74dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="@string/btn_start"
+            android:textAllCaps="true"
+            android:textColor="#FF08140C"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <!-- Close Button -->
+        <TextView
+            android:id="@+id/btn_close_overlay"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_btn_close"
+            android:clickable="true"
+            android:contentDescription="@string/cd_floating_close"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="✕"
+            android:textColor="#FFF0F4F8"
+            android:textSize="15sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Primary Start / Stop Toggle Button -->
-    <TextView
-        android:id="@+id/btn_start_stop"
-        android:layout_width="wrap_content"
-        android:layout_height="48dp"
-        android:layout_marginStart="4dp"
-        android:background="@drawable/bg_btn_start"
-        android:clickable="true"
-        android:contentDescription="@string/cd_floating_start_stop"
-        android:focusable="true"
-        android:gravity="center"
-        android:minWidth="74dp"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:text="@string/btn_start"
-        android:textAllCaps="true"
-        android:textColor="#FF08140C"
-        android:textSize="12sp"
-        android:textStyle="bold" />
+    <!-- Compact Circle Diameter Resize Slider Row -->
+    <LinearLayout
+        android:id="@+id/row_circle_resize"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="2dp"
+        android:paddingEnd="2dp">
 
-    <!-- Close Button -->
-    <TextView
-        android:id="@+id/btn_close_overlay"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:layout_marginStart="6dp"
-        android:background="@drawable/bg_btn_close"
-        android:clickable="true"
-        android:contentDescription="@string/cd_floating_close"
-        android:focusable="true"
-        android:gravity="center"
-        android:text="✕"
-        android:textColor="#FFF0F4F8"
-        android:textSize="15sp"
-        android:textStyle="bold" />
+        <TextView
+            android:id="@+id/btn_circle_shrink"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:clickable="true"
+            android:contentDescription="@string/cd_circle_shrink"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="−"
+            android:textColor="#FFF0F4F8"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/seek_circle_size"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:contentDescription="@string/cd_circle_resize_slider"
+            android:max="460"
+            android:progress="121"
+            android:progressTint="#FF2ECC71"
+            android:thumbTint="#FF2ECC71" />
+
+        <TextView
+            android:id="@+id/btn_circle_grow"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:clickable="true"
+            android:contentDescription="@string/cd_circle_grow"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="+"
+            android:textColor="#FF2ECC71"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_circle_size"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:minWidth="46dp"
+            android:paddingEnd="4dp"
+            android:text="Ø362"
+            android:textColor="#FF8B96A5"
+            android:textSize="10sp" />
+    </LinearLayout>
 
 </LinearLayout>

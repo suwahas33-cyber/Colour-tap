@@ -23,6 +23,7 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -31,8 +32,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Foreground service managing the floating control bar, draggable Marker 1 & Marker 2
- * overlays, and the real-time MediaProjection color-detection & predictive clock engine.
+ * Foreground service managing the floating control bar, draggable/resizable
+ * clock target circle overlay, Marker 2 tap target, and real-time MediaProjection engine.
  */
 class FloatingWidgetService : Service() {
 
@@ -48,17 +49,23 @@ class FloatingWidgetService : Service() {
   private var tapMarkerView: TapMarkerView? = null
   private var tapMarkerParams: WindowManager.LayoutParams? = null
 
-  private var clockGuideView: ClockOverlayGuideView? = null
-  private var clockGuideParams: WindowManager.LayoutParams? = null
+  private var clockCircleView: ResizableClockOverlayView? = null
+  private var clockCircleParams: WindowManager.LayoutParams? = null
 
   private var statusTextView: TextView? = null
   private var tapsTextView: TextView? = null
   private var startStopButton: TextView? = null
   private var colorSwatchView: View? = null
+  private var circleResizeRow: View? = null
+  private var circleSizeSeekBar: SeekBar? = null
+  private var circleSizeLabel: TextView? = null
+  private var isUpdatingSeekBarProgrammatically: Boolean = false
 
   private var colorMonitor: ScreenColorMonitor? = null
   private var isMonitoring: Boolean = false
   private var userDraggedMarker2: Boolean = false
+  @Volatile private var cachedTapX: Float = 540f
+  @Volatile private var cachedTapY: Float = 1966f
 
   private var screenWidth: Int = 1080
   private var screenHeight: Int = 2400
@@ -112,10 +119,10 @@ class FloatingWidgetService : Service() {
             AutoClickState.updateClockLock(geometry)
             mainHandler.post { handleClockZoneLocked(geometry) }
           },
-          onHandTelemetry = { angleDeg, speedDegPerSec, direction ->
-            AutoClickState.updateHandTelemetry(angleDeg, speedDegPerSec, direction)
+          onHandTelemetry = { signedAngleDeg, speedDegPerSec, direction ->
+            AutoClickState.updateHandTelemetry(signedAngleDeg, speedDegPerSec, direction)
             mainHandler.post {
-              clockGuideView?.updateHand(angleDeg, direction)
+              clockCircleView?.updateHandTelemetry(signedAngleDeg, direction)
               updateStatusBadge()
             }
           },
@@ -152,28 +159,38 @@ class FloatingWidgetService : Service() {
     val markerSizePx = dpToPx(SensorMarkerView.MARKER_SIZE_DP)
     val state = AutoClickState.state.value
 
-    // Full-screen non-touchable Clock Face Lock Reticle (strictly outside inner sampling band!)
-    val guideView = ClockOverlayGuideView(this)
-    val guideParams =
+    // Draggable + Pinch-to-Zoom Circular Target Overlay (0°–180° centerline + ±3° top highlight)
+    val circleView = ResizableClockOverlayView(this)
+    circleView.setRadiusPx(state.circleRadiusPx)
+    val initialWindowSize = circleView.requiredWindowSizePx()
+    val circleParams =
       WindowManager.LayoutParams(
-        WindowManager.LayoutParams.MATCH_PARENT,
-        WindowManager.LayoutParams.MATCH_PARENT,
+        initialWindowSize,
+        initialWindowSize,
         overlayType,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
           WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.TRANSLUCENT,
       ).apply {
         gravity = Gravity.TOP or Gravity.START
+        x = state.circleCenterX - initialWindowSize / 2
+        y = state.circleCenterY - initialWindowSize / 2
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
           layoutInDisplayCutoutMode =
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
       }
-    clockGuideView = guideView
-    clockGuideParams = guideParams
-    windowManager.addView(guideView, guideParams)
+    clockCircleView = circleView
+    clockCircleParams = circleParams
+    circleView.onCircleChanged = { newRadius, dragDx, dragDy, finished ->
+      val currentCenterX = circleParams.x + circleParams.width / 2
+      val currentCenterY = circleParams.y + circleParams.height / 2
+      val targetCenterX = (currentCenterX + dragDx).roundToInt().coerceIn(40, screenWidth - 40)
+      val targetCenterY = (currentCenterY + dragDy).roundToInt().coerceIn(40, screenHeight - 40)
+      applyCircleGeometry(targetCenterX, targetCenterY, newRadius, persist = finished, updateSeek = true)
+    }
+    windowManager.addView(circleView, circleParams)
 
     // Marker 1 (Target Sensor - Red Ring / Emerald when Auto-Locked)
     val m1View = SensorMarkerView(this)
@@ -203,8 +220,12 @@ class FloatingWidgetService : Service() {
       )
     tapMarkerView = m2View
     tapMarkerParams = m2Params
+    cachedTapX = state.marker2X.toFloat()
+    cachedTapY = state.marker2Y.toFloat()
     attachMarkerDragListener(m2View, m2Params) { centerX, centerY ->
       userDraggedMarker2 = true
+      cachedTapX = centerX.toFloat()
+      cachedTapY = centerY.toFloat()
       AutoClickState.updateMarker2(this, centerX, centerY, persist = true)
     }
     windowManager.addView(m2View, m2Params)
@@ -231,9 +252,48 @@ class FloatingWidgetService : Service() {
     tapsTextView = barView.findViewById(R.id.tv_floating_taps)
     startStopButton = barView.findViewById(R.id.btn_start_stop)
     colorSwatchView = barView.findViewById(R.id.view_color_swatch)
+    circleResizeRow = barView.findViewById(R.id.row_circle_resize)
+    circleSizeSeekBar = barView.findViewById(R.id.seek_circle_size)
+    circleSizeLabel = barView.findViewById(R.id.tv_circle_size)
 
+    val shrinkBtn = barView.findViewById<View>(R.id.btn_circle_shrink)
+    val growBtn = barView.findViewById<View>(R.id.btn_circle_grow)
     val dragHandle = barView.findViewById<View>(R.id.btn_drag_handle)
     attachControlBarDragListener(dragHandle, barView, barParams)
+
+    shrinkBtn.setOnClickListener {
+      if (isMonitoring) return@setOnClickListener
+      val st = AutoClickState.state.value
+      applyCircleGeometry(st.circleCenterX, st.circleCenterY, st.circleRadiusPx - 6f, persist = true, updateSeek = true)
+    }
+    growBtn.setOnClickListener {
+      if (isMonitoring) return@setOnClickListener
+      val st = AutoClickState.state.value
+      applyCircleGeometry(st.circleCenterX, st.circleCenterY, st.circleRadiusPx + 6f, persist = true, updateSeek = true)
+    }
+
+    circleSizeSeekBar?.apply {
+      max = (ClickEngineState.MAX_CIRCLE_RADIUS_PX - ClickEngineState.MIN_CIRCLE_RADIUS_PX).toInt()
+      progress = (state.circleRadiusPx - ClickEngineState.MIN_CIRCLE_RADIUS_PX).roundToInt().coerceIn(0, max)
+      setOnSeekBarChangeListener(
+        object : SeekBar.OnSeekBarChangeListener {
+          override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+            if (!fromUser || isUpdatingSeekBarProgrammatically || isMonitoring) return
+            val st = AutoClickState.state.value
+            val newRadius = ClickEngineState.MIN_CIRCLE_RADIUS_PX + progress.toFloat()
+            applyCircleGeometry(st.circleCenterX, st.circleCenterY, newRadius, persist = false, updateSeek = false)
+          }
+
+          override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+          override fun onStopTrackingTouch(seekBar: SeekBar?) {
+            val st = AutoClickState.state.value
+            applyCircleGeometry(st.circleCenterX, st.circleCenterY, st.circleRadiusPx, persist = true, updateSeek = false)
+          }
+        },
+      )
+    }
+    updateCircleSizeLabel(state.circleRadiusPx)
 
     startStopButton?.setOnClickListener {
       toggleMonitoring()
@@ -244,8 +304,55 @@ class FloatingWidgetService : Service() {
     }
 
     windowManager.addView(barView, barParams)
+    updateModeOverlayVisibility()
     applyArmedStateToUi(false)
     updateTapCounterText(AutoClickState.state.value.tapCount)
+  }
+
+  private fun applyCircleGeometry(
+    centerX: Int,
+    centerY: Int,
+    radiusPx: Float,
+    persist: Boolean,
+    updateSeek: Boolean,
+  ) {
+    val maxR = (screenWidth * 0.48f).coerceAtLeast(120f).coerceAtMost(ClickEngineState.MAX_CIRCLE_RADIUS_PX)
+    val safeRadius = radiusPx.coerceIn(ClickEngineState.MIN_CIRCLE_RADIUS_PX, maxR)
+    val safeCx = centerX.coerceIn(30, screenWidth - 30)
+    val safeCy = centerY.coerceIn(30, screenHeight - 30)
+
+    clockCircleView?.let { v ->
+      v.setRadiusPx(safeRadius)
+      clockCircleParams?.let { p ->
+        val size = v.requiredWindowSizePx()
+        p.width = size
+        p.height = size
+        p.x = safeCx - size / 2
+        p.y = safeCy - size / 2
+        safeUpdateViewLayout(v, p)
+      }
+    }
+
+    AutoClickState.updateCircleOverlay(this, safeCx, safeCy, safeRadius, persist = persist)
+    updateCircleSizeLabel(safeRadius)
+    if (updateSeek) {
+      isUpdatingSeekBarProgrammatically = true
+      circleSizeSeekBar?.progress =
+        (safeRadius - ClickEngineState.MIN_CIRCLE_RADIUS_PX).roundToInt().coerceIn(0, circleSizeSeekBar?.max ?: 460)
+      isUpdatingSeekBarProgrammatically = false
+    }
+    syncMonitorParameters()
+  }
+
+  private fun updateCircleSizeLabel(radiusPx: Float) {
+    circleSizeLabel?.text = "Ø${(radiusPx * 2f).roundToInt()}"
+  }
+
+  private fun updateModeOverlayVisibility() {
+    val isAuto = AutoClickState.state.value.detectionMode == DetectionMode.AUTO_CLOCK_ZONE
+    clockCircleView?.visibility = if (isAuto) View.VISIBLE else View.GONE
+    circleResizeRow?.visibility = if (isAuto) View.VISIBLE else View.GONE
+    sensorMarkerView?.visibility = if (isAuto) View.GONE else View.VISIBLE
   }
 
   private fun createMarkerLayoutParams(
@@ -402,6 +509,8 @@ class FloatingWidgetService : Service() {
       AutoClickState.updateMarker1(this, m1Center.first, m1Center.second, persist = true)
     }
     if (m2Center != null) {
+      cachedTapX = m2Center.first.toFloat()
+      cachedTapY = m2Center.second.toFloat()
       AutoClickState.updateMarker2(this, m2Center.first, m2Center.second, persist = true)
     }
 
@@ -429,48 +538,26 @@ class FloatingWidgetService : Service() {
       targetProfile = state.targetZoneProfile,
       x = state.marker1X,
       y = state.marker1Y,
+      circleCx = state.circleCenterX,
+      circleCy = state.circleCenterY,
+      circleRadius = state.circleRadiusPx,
+      angleOffsetDeg = state.angleOffsetDeg,
       threshold = state.darkThreshold,
       cooldownMs = state.cooldownMs,
       leadTimeMs = state.leadTimeMs,
     )
+    updateModeOverlayVisibility()
     sensorMarkerView?.isAutoLocked =
       state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && state.isZoneLocked
   }
 
   private fun handleClockZoneLocked(geometry: ClockGeometry?) {
-    val markerSizePx = dpToPx(SensorMarkerView.MARKER_SIZE_DP)
-
     if (geometry == null) {
       sensorMarkerView?.isAutoLocked = false
-      clockGuideView?.clearLock()
       updateStatusBadge()
       return
     }
-
-    clockGuideView?.updateLock(geometry.pivotX, geometry.pivotY, geometry.clockRadius)
-
-    // Automatically snap Marker 1 right to exact 0° (12 o'clock) on the detected clock face!
-    sensorMarkerView?.let { v ->
-      sensorMarkerParams?.let { p ->
-        p.x = (geometry.zoneCenterX - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0))
-        p.y = (geometry.zoneCenterY - markerSizePx / 2).coerceIn(0, (screenHeight - markerSizePx).coerceAtLeast(0))
-        safeUpdateViewLayout(v, p)
-      }
-      v.isAutoLocked = true
-    }
-
-    // If the user hasn't manually positioned Marker 2, auto-align it onto the detected bottom button!
-    if (!userDraggedMarker2 && geometry.suggestedButtonX != null && geometry.suggestedButtonY != null) {
-      AutoClickState.updateMarker2(this, geometry.suggestedButtonX, geometry.suggestedButtonY, persist = true)
-      tapMarkerView?.let { v ->
-        tapMarkerParams?.let { p ->
-          p.x = (geometry.suggestedButtonX - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0))
-          p.y = (geometry.suggestedButtonY - markerSizePx / 2).coerceIn(0, (screenHeight - markerSizePx).coerceAtLeast(0))
-          safeUpdateViewLayout(v, p)
-        }
-      }
-    }
-
+    applyCircleGeometry(geometry.pivotX, geometry.pivotY, geometry.clockRadius, persist = true, updateSeek = true)
     updateStatusBadge()
   }
 
@@ -478,37 +565,37 @@ class FloatingWidgetService : Service() {
     val state = AutoClickState.state.value
     val service = AutoClickAccessibilityService.instance ?: return
 
-    mainHandler.post {
-      val m2Center =
-        tapMarkerView?.let { v ->
-          tapMarkerParams?.let { p -> getViewScreenCenter(v, p) }
-        } ?: (state.marker2X to state.marker2Y)
+    // ZERO-LATENCY DISPATCH: fire GestureDescription immediately on the calling ImageReader thread.
+    val dispatched =
+      service.performTap(
+        x = cachedTapX,
+        y = cachedTapY,
+        durationMs = state.tapDurationMs,
+      )
 
-      val dispatched =
-        service.performTap(
-          x = m2Center.first.toFloat(),
-          y = m2Center.second.toFloat(),
-          durationMs = state.tapDurationMs,
-        )
-
-      if (dispatched) {
-        AutoClickState.recordTap(timestampMs)
+    if (dispatched) {
+      AutoClickState.recordTap(timestampMs)
+      mainHandler.post {
         tapMarkerView?.triggerTapPulse()
+        clockCircleView?.triggerHitPulse()
         updateTapCounterText(AutoClickState.state.value.tapCount)
       }
     }
   }
 
   private fun applyArmedStateToUi(armed: Boolean) {
-    // Set FLAG_NOT_TOUCHABLE on markers when armed so dispatchGesture taps
-    // go straight through Marker 2 to the target app's Stop button underneath!
+    // Set FLAG_NOT_TOUCHABLE on markers & circle when armed so dispatchGesture taps
+    // pass straight through to the game's Stop button underneath!
     updateMarkerTouchability(sensorMarkerView, sensorMarkerParams, touchable = !armed)
     updateMarkerTouchability(tapMarkerView, tapMarkerParams, touchable = !armed)
+    updateMarkerTouchability(clockCircleView, clockCircleParams, touchable = !armed)
     sensorMarkerView?.isArmed = armed
     tapMarkerView?.isArmed = armed
+    clockCircleView?.isArmed = armed
+    circleSizeSeekBar?.isEnabled = !armed
     if (!armed) {
       sensorMarkerView?.isAutoLocked = false
-      clockGuideView?.clearLock()
+      clockCircleView?.updateHandTelemetry(null, RotationDirection.UNKNOWN)
     }
 
     updateStatusBadge()
@@ -527,22 +614,22 @@ class FloatingWidgetService : Service() {
     val (text, colorHex) =
       when {
         !isMonitoring && state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE ->
-          getString(R.string.floating_status_auto_ready) to "#FFF0F4F8"
+          "Ø${(state.circleRadiusPx * 2f).roundToInt()} · 0°" to "#FFF0F4F8"
         !isMonitoring ->
           getString(R.string.floating_status_idle) to "#FFF0F4F8"
-        state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && !state.isZoneLocked ->
-          getString(R.string.floating_status_scanning) to "#FFF5A623"
-        state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE &&
-          state.rotationDirection != RotationDirection.UNKNOWN -> {
-          val dir = if (state.rotationDirection == RotationDirection.CLOCKWISE) "CW ↻" else "CCW ↺"
-          val angle = state.currentHandAngleDeg?.roundToInt()
-          if (angle != null) "$dir ${angle}°" to "#FF2ECC71" else "$dir" to "#FF2ECC71"
-        }
         state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && state.currentHandAngleDeg != null -> {
-          "0° LOCK ${state.currentHandAngleDeg.roundToInt()}°" to "#FF2ECC71"
+          val a = state.currentHandAngleDeg
+          val sign = if (a > 0.05f) "+" else ""
+          val dir =
+            when (state.rotationDirection) {
+              RotationDirection.CLOCKWISE -> "CW ↻"
+              RotationDirection.COUNTER_CLOCKWISE -> "CCW ↺"
+              RotationDirection.UNKNOWN -> "0°"
+            }
+          "$dir $sign${"%.1f".format(a)}°" to if (abs(a) <= 3.0f) "#FF2ECC71" else "#FF2F81F7"
         }
         state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE ->
-          getString(R.string.floating_status_locked) to "#FF2ECC71"
+          getString(R.string.floating_status_scanning) to "#FFF5A623"
         else ->
           getString(R.string.floating_status_armed) to "#FF2ECC71"
       }
@@ -584,7 +671,9 @@ class FloatingWidgetService : Service() {
         safeUpdateViewLayout(v, p)
       }
     }
-    syncMonitorParameters()
+    cachedTapX = state.marker2X.toFloat()
+    cachedTapY = state.marker2Y.toFloat()
+    applyCircleGeometry(state.circleCenterX, state.circleCenterY, state.circleRadiusPx, persist = false, updateSeek = true)
   }
 
   private fun updateLiveColorUi(r: Int, g: Int, b: Int, isDark: Boolean) {
@@ -698,11 +787,11 @@ class FloatingWidgetService : Service() {
     removeOverlayView(controlBarView)
     removeOverlayView(sensorMarkerView)
     removeOverlayView(tapMarkerView)
-    removeOverlayView(clockGuideView)
+    removeOverlayView(clockCircleView)
     controlBarView = null
     sensorMarkerView = null
     tapMarkerView = null
-    clockGuideView = null
+    clockCircleView = null
 
     AutoClickState.setOverlayActive(false)
     AutoClickState.clearProjectionToken()
@@ -717,11 +806,11 @@ class FloatingWidgetService : Service() {
     removeOverlayView(controlBarView)
     removeOverlayView(sensorMarkerView)
     removeOverlayView(tapMarkerView)
-    removeOverlayView(clockGuideView)
+    removeOverlayView(clockCircleView)
     controlBarView = null
     sensorMarkerView = null
     tapMarkerView = null
-    clockGuideView = null
+    clockCircleView = null
     AutoClickState.setOverlayActive(false)
     super.onDestroy()
   }

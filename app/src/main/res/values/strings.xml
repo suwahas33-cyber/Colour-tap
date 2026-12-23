@@ -52,9 +52,9 @@
 
     <!-- Detection Mode -->
     <string name="label_detection_mode">Detection Mode</string>
-    <string name="mode_auto_clock">Auto 0° Clock</string>
+    <string name="mode_auto_clock">Circle 0° (±2.5°)</string>
     <string name="mode_manual_pixel">Manual Pixel</string>
-    <string name="mode_auto_clock_hint">Auto-detects the clock face (light or dark), tracks CW/CCW rotation, and stops dead-straight at 0° (12 o\'clock).</string>
+    <string name="mode_auto_clock_hint">Drag &amp; resize the circle over the clock face. Scans 60%–75% of R and fires instantly when the hand enters −2.5° to +2.5° of 0°.</string>
     <string name="mode_manual_pixel_hint">Watches the exact RGB pixel directly inside Marker 1 for a hand transition.</string>
 
     <!-- Smart Auto-Calibrate -->
@@ -76,20 +76,22 @@
     <string name="section_telemetry">Live Sensor Readout</string>
     <string name="section_tuning">Detection Parameters</string>
     <string name="section_guide">Quick Alignment Guide</string>
-    <string name="label_marker_1">Marker 1 · 0° (12)</string>
-    <string name="label_marker_2">Marker 2 · Tap Point</string>
+    <string name="label_marker_1">Circle (cx, cy · Ø)</string>
+    <string name="label_marker_2">Marker 2 · Stop Tap</string>
     <string name="label_dark_threshold">Darkness Threshold (R, G, B &lt;)</string>
     <string name="label_light_threshold">Brightness Threshold (R, G, B &gt;)</string>
     <string name="label_lead_time">Predictive Lead Time</string>
     <string name="label_lead_time_hint">Stops past 0° (late)? Increase (+10 ms). Stops before 0° (early)? Decrease (−10 ms).</string>
-    <string name="label_cooldown">Tap Cooldown</string>
+    <string name="label_angle_offset">Angle Latency Offset (−5° to +5°)</string>
+    <string name="label_angle_offset_hint">Triggers at ±2.5° of 0°. Use +° to tap slightly earlier or −° to tap slightly later.</string>
+    <string name="label_cooldown">Tap Cooldown Lock</string>
     <string name="label_tap_duration">Tap Pulse Duration</string>
     <string name="label_taps_fired">Taps Fired</string>
-    <string name="label_sampled_rgb">0° Center RGB</string>
+    <string name="label_sampled_rgb">0° Perimeter RGB</string>
     <string name="label_awaiting_frame">Waiting for capture</string>
-    <string name="label_zone_status">Clock Face Lock</string>
-    <string name="label_hand_tracking">Angle · Direction</string>
-    <string name="status_zone_locked">LOCKED</string>
+    <string name="label_zone_status">Trigger Window</string>
+    <string name="label_hand_tracking">Angle θ · Direction</string>
+    <string name="status_zone_locked">±2.5° ARMED</string>
     <string name="status_zone_scanning">SCANNING</string>
 
     <!-- Floating overlay -->
@@ -101,6 +103,9 @@
     <string name="cd_floating_drag">Drag floating control bar</string>
     <string name="cd_floating_start_stop">Start or stop color detection</string>
     <string name="cd_floating_close">Close floating overlay</string>
+    <string name="cd_circle_shrink">Decrease target circle diameter</string>
+    <string name="cd_circle_grow">Increase target circle diameter</string>
+    <string name="cd_circle_resize_slider">Adjust target circle diameter slider</string>
     <string name="cd_app_icon">ColorTap target icon</string>
     <string name="cd_permission_status">Permission status indicator</string>
     <string name="cd_marker_1_badge">Red or emerald target sensor marker indicator</string>
@@ -109,9 +114,9 @@
 
     <!-- Guide steps -->
     <string name="guide_step_1">Grant overlay, accessibility, and screen capture permissions above.</string>
-    <string name="guide_step_2">Open the clock game and tap Start — Auto mode locks Marker 1 onto the green + yellow 12 o\'clock middle automatically.</string>
-    <string name="guide_step_3">Verify Marker 2 (blue circle) sits over the bottom Stop button (or drag it there once).</string>
-    <string name="guide_step_4">If the hand stops slightly late or early, fine-tune Predictive Lead Time by ±10 ms.</string>
+    <string name="guide_step_2">Drag the circular reticle over the clock face and pinch (or use the − / + slider) to match its exact diameter.</string>
+    <string name="guide_step_3">Place Marker 2 (blue circle) on the Stop button, then press Start — taps fire instantly within ±2.5° of 0°.</string>
+    <string name="guide_step_4">Use the Angle Latency Offset slider (−5° to +5°) if device touch latency stops the hand slightly early or late.</string>
 
     <!-- Messages -->
     <string name="msg_overlay_required">Enable Display Over Other Apps first.</string>

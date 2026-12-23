@@ -25,6 +25,8 @@ data class ClockGeometry(
   val sampleRadius: Float,
   val targetAngleDeg: Float = 0f,
   val faceBackgroundLum: Int = 250,
+  val detectedBackgroundType: BackgroundType = BackgroundType.LIGHT,
+  val detectedHandMode: HandMode = HandMode.DARK_HAND,
   val suggestedButtonX: Int? = null,
   val suggestedButtonY: Int? = null,
 ) {
@@ -198,7 +200,8 @@ object ClockTargetDetector {
           abs(gcy - acy) <= (height * 0.05f).toInt()
 
       if (clustered) {
-        zoneCenterX = (gcx + (accentMinX + accentMaxX) / 2) / 2
+        // Exact center of the green Bullseye segment inside the Orange-Green-Orange arc.
+        zoneCenterX = gcx
         zoneCenterY = gcy
         zoneLeftX = minOf(greenMinX, accentMinX)
         zoneRightX = maxOf(greenMaxX, accentMaxX)
@@ -232,13 +235,16 @@ object ClockTargetDetector {
     val clockRadius = sqrt(dx * dx + dy * dy)
     if (clockRadius < width * 0.06f || clockRadius > width * 0.48f) return null
 
-    val faceBgLum = estimateFaceBackgroundLum(pivot.first, pivot.second, clockRadius * 0.44f, width, height, pixelAt)
+    // Sample background brightness right below the targetPoint (avoiding digits/hand via median).
+    val faceBgLum = sampleThemeLuminanceBelowTarget(zoneCenterX, zoneBottomY, width, height, pixelAt)
+    val bgType = if (faceBgLum > THEME_LUMINANCE_SPLIT) BackgroundType.LIGHT else BackgroundType.DARK
+    val handMode = if (bgType == BackgroundType.LIGHT) HandMode.DARK_HAND else HandMode.LIGHT_HAND
     val sampleRadius = (clockRadius * 0.44f).coerceAtLeast(16f)
 
-    // Always lock target to exact 0° (straight up at 12 o'clock) from the pivot!
+    // Keep targetPoint locked exactly on the green Bullseye center for zero-latency pixel triggering.
     return ClockGeometry(
-      zoneCenterX = pivot.first,
-      zoneCenterY = (pivot.second - clockRadius).toInt().coerceIn(0, height - 1),
+      zoneCenterX = zoneCenterX.coerceIn(0, width - 1),
+      zoneCenterY = zoneCenterY.coerceIn(0, height - 1),
       zoneLeftX = zoneLeftX.coerceIn(0, width - 1),
       zoneRightX = zoneRightX.coerceIn(0, width - 1),
       greenPixelCount = greenCount,
@@ -249,6 +255,8 @@ object ClockTargetDetector {
       sampleRadius = sampleRadius,
       targetAngleDeg = 0f,
       faceBackgroundLum = faceBgLum,
+      detectedBackgroundType = bgType,
+      detectedHandMode = handMode,
     )
   }
 
@@ -474,6 +482,9 @@ object ClockTargetDetector {
     val pivotX = if (count >= 4) (sumX / count).toInt() else bestCx
     val pivotY = if (count >= 4) (sumY / count).toInt() else bestCy
 
+    val bgType = if (bestFaceLum > THEME_LUMINANCE_SPLIT) BackgroundType.LIGHT else BackgroundType.DARK
+    val handMode = if (bgType == BackgroundType.LIGHT) HandMode.DARK_HAND else HandMode.LIGHT_HAND
+
     return ClockGeometry(
       zoneCenterX = pivotX,
       zoneCenterY = (pivotY - bestRadius).toInt().coerceIn(0, height - 1),
@@ -487,24 +498,42 @@ object ClockTargetDetector {
       sampleRadius = (bestRadius * 0.44f).coerceAtLeast(16f),
       targetAngleDeg = 0f,
       faceBackgroundLum = bestFaceLum,
+      detectedBackgroundType = bgType,
+      detectedHandMode = handMode,
     )
   }
 
-  private fun findBottomActionButton(
+  /**
+   * Scans the lower screen band (Y between 75% and 90%) for:
+   * 1) The wide green 'Stop' button (highest priority during active rounds).
+   * 2) The wide light-blue 'Start' button (before a round begins).
+   * Returns the exact center of the detected button.
+   */
+  internal fun findBottomActionButton(
     width: Int,
     height: Int,
     pixelAt: (x: Int, y: Int) -> Int,
   ): Pair<Int, Int>? {
-    val scanTop = (height * 0.74f).toInt().coerceIn(0, height - 1)
-    val scanBottom = (height * 0.91f).toInt().coerceIn(scanTop + 1, height)
-    val scanLeft = (width * 0.15f).toInt().coerceIn(0, width - 1)
-    val scanRight = (width * 0.85f).toInt().coerceIn(scanLeft + 1, width)
+    val scanTop = (height * 0.75f).toInt().coerceIn(0, height - 1)
+    val scanBottom = (height * 0.90f).toInt().coerceIn(scanTop + 1, height)
+    val scanLeft = (width * 0.10f).toInt().coerceIn(0, width - 1)
+    val scanRight = (width * 0.90f).toInt().coerceIn(scanLeft + 1, width)
+    val stepX = if (width >= 900) 8 else 4
+    val stepY = if (height >= 1600) 6 else 3
 
-    var sumX = 0L
-    var sumY = 0L
-    var count = 0
+    var greenSumX = 0L
+    var greenSumY = 0L
+    var greenCount = 0
+    var greenMinX = Int.MAX_VALUE
+    var greenMaxX = Int.MIN_VALUE
+
+    var blueSumX = 0L
+    var blueSumY = 0L
+    var blueCount = 0
+    var blueMinX = Int.MAX_VALUE
+    var blueMaxX = Int.MIN_VALUE
+
     val hsv = FloatArray(3)
-
     var y = scanTop
     while (y < scanBottom) {
       var x = scanLeft
@@ -513,24 +542,47 @@ object ClockTargetDetector {
         val r = (rgb shr 16) and 0xFF
         val g = (rgb shr 8) and 0xFF
         val b = rgb and 0xFF
-        if (b > r + 20 && b > 140) {
+        val maxC = maxOf(r, g, b)
+        val minC = minOf(r, g, b)
+        if (maxC - minC >= 30) {
           ScreenshotCalibrator.rgbToHsvSimple(r, g, b, hsv)
-          if (hsv[0] in 188f..238f && hsv[1] >= 0.22f && hsv[2] >= 0.55f) {
-            sumX += x
-            sumY += y
-            count++
+          val hue = hsv[0]
+          val sat = hsv[1]
+          val value = hsv[2]
+
+          // Priority 1: wide green 'Stop' button
+          if (hue in 88f..162f && sat >= 0.30f && value >= 0.28f && g > r + 15) {
+            greenSumX += x
+            greenSumY += y
+            greenCount++
+            if (x < greenMinX) greenMinX = x
+            if (x > greenMaxX) greenMaxX = x
+          } else if (b > r + 20 && b > 140 && hue in 185f..240f && sat >= 0.22f && value >= 0.50f) {
+            // Priority 2: wide light-blue 'Start' button
+            blueSumX += x
+            blueSumY += y
+            blueCount++
+            if (x < blueMinX) blueMinX = x
+            if (x > blueMaxX) blueMaxX = x
           }
         }
-        x += 8
+        x += stepX
       }
-      y += 6
+      y += stepY
     }
 
-    return if (count >= 35) {
-      (sumX / count).toInt() to (sumY / count).toInt()
-    } else {
-      null
+    val minWideSpan = (width * 0.28f).toInt()
+    val greenSpan = if (greenCount > 0) greenMaxX - greenMinX else 0
+    if (greenCount >= 35 && greenSpan >= minWideSpan) {
+      return (greenSumX / greenCount).toInt() to (greenSumY / greenCount).toInt()
     }
+
+    val blueSpan = if (blueCount > 0) blueMaxX - blueMinX else 0
+    if (blueCount >= 35 && blueSpan >= minWideSpan) {
+      return (blueSumX / blueCount).toInt() to (blueSumY / blueCount).toInt()
+    }
+
+    return null
   }
 
   /**
@@ -655,23 +707,71 @@ object ClockTargetDetector {
     return normalizeAngleDeg(clockDeg)
   }
 
-  private fun estimateFaceBackgroundLum(
-    cx: Int,
-    cy: Int,
-    radius: Float,
+  const val THEME_LUMINANCE_SPLIT = 128
+
+  /**
+   * Samples background luminance right below the targetPoint (straddling the center
+   * so static "12" digits or the moving hand never skew the Light/Dark theme verdict).
+   */
+  internal fun sampleThemeLuminanceBelowTarget(
+    targetX: Int,
+    zoneBottomY: Int,
     width: Int,
     height: Int,
     pixelAt: (x: Int, y: Int) -> Int,
   ): Int {
-    val samples = IntArray(24)
-    for (i in 0 until 24) {
-      val rad = (i * 15.0) * (PI / 180.0)
-      val x = (cx + sin(rad) * radius).toInt().coerceIn(0, width - 1)
-      val y = (cy - cos(rad) * radius).toInt().coerceIn(0, height - 1)
-      samples[i] = luminance(pixelAt(x, y))
+    val samples = mutableListOf<Int>()
+    val yStart = (zoneBottomY + (height * 0.025f).toInt()).coerceIn(0, height - 1)
+    val yEnd = (zoneBottomY + (height * 0.085f).toInt()).coerceIn(yStart, height - 1)
+    val sideOffset = (width * 0.045f).toInt().coerceAtLeast(12)
+    val stepY = ((yEnd - yStart) / 6).coerceAtLeast(2)
+
+    var y = yStart
+    while (y <= yEnd) {
+      val lx = (targetX - sideOffset).coerceIn(0, width - 1)
+      val rx = (targetX + sideOffset).coerceIn(0, width - 1)
+      val mx = targetX.coerceIn(0, width - 1)
+      samples.add(luminance(pixelAt(lx, y)))
+      samples.add(luminance(pixelAt(mx, y)))
+      samples.add(luminance(pixelAt(rx, y)))
+      y += stepY
     }
+
+    if (samples.isEmpty()) return 255
     samples.sort()
-    return samples[12]
+    return samples[samples.size / 2]
+  }
+
+  /**
+   * Returns a safe trigger threshold matching the auto-detected theme/hand polarity:
+   * - Light Mode (DARK_HAND): clamps high manual thresholds down to default 80.
+   * - Dark Mode (LIGHT_HAND): clamps low manual thresholds up to default 180.
+   */
+  fun effectiveTriggerThreshold(detectedHandMode: HandMode, configuredThreshold: Int): Int =
+    when (detectedHandMode) {
+      HandMode.DARK_HAND ->
+        if (configuredThreshold > 128) ClickEngineState.DEFAULT_DARK_THRESHOLD
+        else configuredThreshold.coerceIn(20, 120)
+      HandMode.LIGHT_HAND ->
+        if (configuredThreshold < 128) ClickEngineState.DEFAULT_LIGHT_THRESHOLD
+        else configuredThreshold.coerceIn(145, 240)
+    }
+
+  /**
+   * Zero-latency check determining whether the green targetPoint pixel is currently
+   * covered by the rotating clock hand.
+   * - Light Mode (DARK_HAND): black/dark hand pixel (R, G, B < threshold).
+   * - Dark Mode (LIGHT_HAND): white/bright hand pixel (R, G, B > threshold).
+   */
+  fun isTargetCoveredByHand(
+    r: Int,
+    g: Int,
+    b: Int,
+    handMode: HandMode,
+    threshold: Int,
+  ): Boolean {
+    val safeThreshold = effectiveTriggerThreshold(handMode, threshold)
+    return ClickEngineState.matchesHandColor(r, g, b, safeThreshold, handMode)
   }
 
   fun luminance(rgb: Int): Int {
@@ -695,6 +795,183 @@ object ClockTargetDetector {
     var normalized = angleDeg % 360f
     if (normalized < 0f) normalized += 360f
     return normalized
+  }
+
+  /**
+   * Reusable 1°-resolution trig tables and buffers for zero-allocation 60fps+ scanning.
+   */
+  private const val FINE_SAMPLES = 360
+  private val sinLut = DoubleArray(FINE_SAMPLES) { sin(it * PI / 180.0) }
+  private val cosLut = DoubleArray(FINE_SAMPLES) { cos(it * PI / 180.0) }
+  private val lumRing1 = IntArray(FINE_SAMPLES)
+  private val lumRing2 = IntArray(FINE_SAMPLES)
+  private val lumRing3 = IntArray(FINE_SAMPLES)
+  private val sortedRingMid = IntArray(FINE_SAMPLES)
+  private val fineRayScores = IntArray(FINE_SAMPLES)
+
+  /**
+   * High-precision concentric ring hand detector operating inside the user-positioned
+   * overlay circle (`cx`, `cy`, `radiusPx`). Scans 360 rays (1° resolution) across
+   * 60%–75% of radius R (`0.60R`, `0.675R`, `0.75R`), auto-supporting both Light Mode
+   * (dark hand on white face) and Dark Mode (light hand on black face).
+   *
+   * Returns exact signed angle θ in [-180, +180]:
+   *   `Math.toDegrees(Math.atan2(x - cx, cy - y))`
+   * where 12 o'clock = 0°, clockwise = +1°..+180°, counter-clockwise = -1°..-180°.
+   */
+  fun detectHandSignedAngleDeg(
+    buffer: ByteBuffer,
+    width: Int,
+    height: Int,
+    pixelStride: Int,
+    rowStride: Int,
+    cx: Int,
+    cy: Int,
+    radiusPx: Float,
+  ): Float? {
+    val limit = buffer.limit()
+    return detectHandSignedAngleFromPixels(
+      width = width,
+      height = height,
+      cx = cx,
+      cy = cy,
+      radiusPx = radiusPx,
+    ) { x, y ->
+      val offset = y * rowStride + x * pixelStride
+      if (offset >= 0 && offset + 2 < limit) {
+        val r = buffer.get(offset).toInt() and 0xFF
+        val g = buffer.get(offset + 1).toInt() and 0xFF
+        val b = buffer.get(offset + 2).toInt() and 0xFF
+        (r shl 16) or (g shl 8) or b
+      } else {
+        0
+      }
+    }
+  }
+
+  internal fun detectHandSignedAngleFromPixels(
+    width: Int,
+    height: Int,
+    cx: Int,
+    cy: Int,
+    radiusPx: Float,
+    pixelAt: (x: Int, y: Int) -> Int,
+  ): Float? {
+    if (radiusPx < 24f || width < 40 || height < 40) return null
+
+    val r1 = radiusPx * 0.60f
+    val r2 = radiusPx * 0.675f
+    val r3 = radiusPx * 0.75f
+
+    for (i in 0 until FINE_SAMPLES) {
+      val s = sinLut[i]
+      val c = cosLut[i]
+      val x1 = (cx + s * r1).toInt().coerceIn(0, width - 1)
+      val y1 = (cy - c * r1).toInt().coerceIn(0, height - 1)
+      val x2 = (cx + s * r2).toInt().coerceIn(0, width - 1)
+      val y2 = (cy - c * r2).toInt().coerceIn(0, height - 1)
+      val x3 = (cx + s * r3).toInt().coerceIn(0, width - 1)
+      val y3 = (cy - c * r3).toInt().coerceIn(0, height - 1)
+
+      lumRing1[i] = luminance(pixelAt(x1, y1))
+      lumRing2[i] = luminance(pixelAt(x2, y2))
+      lumRing3[i] = luminance(pixelAt(x3, y3))
+      sortedRingMid[i] = lumRing2[i]
+    }
+
+    // Median luminance of the mid ring = true clock face background brightness (works in Light & Dark Mode).
+    sortedRingMid.sort()
+    val faceBgLum = sortedRingMid[FINE_SAMPLES / 2]
+
+    // Require contrast across ALL 3 radii (60%, 67.5%, 75%) to reject small digits & faint overlay lines.
+    var maxScore = 0
+    var peakIdx = -1
+    for (i in 0 until FINE_SAMPLES) {
+      val c1 = abs(lumRing1[i] - faceBgLum)
+      val c2 = abs(lumRing2[i] - faceBgLum)
+      val c3 = abs(lumRing3[i] - faceBgLum)
+      val score = minOf(c1, c2, c3)
+      fineRayScores[i] = score
+      if (score > maxScore) {
+        maxScore = score
+        peakIdx = i
+      }
+    }
+
+    // Threshold >= 52 reliably ignores semi-transparent overlay centerlines (~35 delta) while catching real hands.
+    if (peakIdx < 0 || maxScore < 52) return null
+
+    val cutoff = maxOf(48, (maxScore * 0.50f).toInt())
+
+    // Expand contiguously around the strongest peak (handles 359° -> 0° wrap-around cleanly).
+    var sumX = 0.0
+    var sumY = 0.0
+    var totalWeight = 0.0
+    var clusterWidth = 0
+
+    // Include peak first
+    val peakW = fineRayScores[peakIdx].toDouble()
+    sumX += (cx + sinLut[peakIdx] * r2) * peakW
+    sumY += (cy - cosLut[peakIdx] * r2) * peakW
+    totalWeight += peakW
+    clusterWidth++
+
+    // Expand clockwise (+1°)
+    var offset = 1
+    while (offset <= 22) {
+      val idx = (peakIdx + offset) % FINE_SAMPLES
+      val s = fineRayScores[idx]
+      if (s < cutoff) break
+      val w = s.toDouble()
+      sumX += (cx + sinLut[idx] * r2) * w
+      sumY += (cy - cosLut[idx] * r2) * w
+      totalWeight += w
+      clusterWidth++
+      offset++
+    }
+
+    // Expand counter-clockwise (-1°)
+    offset = 1
+    while (offset <= 22) {
+      val idx = (peakIdx - offset + FINE_SAMPLES) % FINE_SAMPLES
+      val s = fineRayScores[idx]
+      if (s < cutoff) break
+      val w = s.toDouble()
+      sumX += (cx + sinLut[idx] * r2) * w
+      sumY += (cy - cosLut[idx] * r2) * w
+      totalWeight += w
+      clusterWidth++
+      offset++
+    }
+
+    if (totalWeight <= 0.0 || clusterWidth > 36) return null
+
+    val clusterX = sumX / totalWeight
+    val clusterY = sumY / totalWeight
+
+    // Exact specified formula: 0° = 12 o'clock, +1°..+180° = CW, -1°..-180° = CCW.
+    return Math.toDegrees(atan2(clusterX - cx, cy - clusterY)).toFloat()
+  }
+
+  /**
+   * Evaluates whether the detected signed angle (adjusted by the user's -5°..+5°
+   * predictive offset along the rotation direction) sits inside the trigger window
+   * (`-2.5° <= adjustedAngle <= +2.5°`, strictly within ±3° of 0°).
+   */
+  fun shouldTriggerAtSignedAngle(
+    signedAngleDeg: Float,
+    direction: RotationDirection,
+    angleOffsetDeg: Float,
+    toleranceDeg: Float = ClickEngineState.TRIGGER_TOLERANCE_DEG,
+  ): Boolean {
+    val safeOffset = angleOffsetDeg.coerceIn(-5f, 5f)
+    val shifted =
+      when (direction) {
+        RotationDirection.COUNTER_CLOCKWISE -> signedAngleDeg - safeOffset
+        RotationDirection.CLOCKWISE, RotationDirection.UNKNOWN -> signedAngleDeg + safeOffset
+      }
+    val wrapped = shortestAngleDiffDeg(0f, shifted)
+    return wrapped in -toleranceDeg..toleranceDeg
   }
 }
 

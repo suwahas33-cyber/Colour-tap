@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
           onDetectionModeChange = viewModel::setDetectionMode,
           onHandModeChange = viewModel::setHandMode,
           onLeadTimeChange = viewModel::setLeadTimeMs,
+          onAngleOffsetChange = viewModel::setAngleOffsetDeg,
           onThresholdChange = viewModel::setThreshold,
           onCooldownChange = viewModel::setCooldownMs,
           onTapDurationChange = viewModel::setTapDurationMs,

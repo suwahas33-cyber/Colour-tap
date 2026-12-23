@@ -93,6 +93,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     syncRunningServiceParams()
   }
 
+  fun setAngleOffsetDeg(offsetDeg: Float) {
+    val app = getApplication<Application>()
+    AutoClickState.updateAngleOffsetDeg(app, offsetDeg)
+    syncRunningServiceParams()
+  }
+
   fun setThreshold(threshold: Int) {
     val app = getApplication<Application>()
     AutoClickState.updateThreshold(app, threshold)

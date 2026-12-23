@@ -129,4 +129,157 @@ class ClockTargetDetectorTest {
     assertFalse(tracker.updateAndShouldTrigger(40L, 359.3f, targetAngleDeg = 0f, leadTimeMs = 50L))
     assertEquals(RotationDirection.UNKNOWN, tracker.currentDirection)
   }
+
+  @Test
+  fun detectClockTarget_autoDetectsLightAndDarkThemes_andExactGreenBullseye() {
+    val w = 360
+    val h = 780
+    val greenCenterX = 186 // Intentionally offset from pivot 180 to verify exact green center is used
+    val greenCenterY = 320
+    val orange = rgb(252, 160, 25)
+    val green = rgb(90, 185, 69)
+
+    fun makeFrame(darkTheme: Boolean): (Int, Int) -> Int {
+      val bg = if (darkTheme) rgb(18, 22, 28) else rgb(250, 252, 255)
+      val hand = if (darkTheme) rgb(248, 248, 248) else rgb(10, 12, 16)
+      return { x, y ->
+        val dx = x - 180
+        val dy = y - 382
+        val dist = kotlin.math.sqrt((dx * dx + dy * dy).toFloat())
+        when {
+          // Asymmetric Orange-Green-Orange arc: green is centered at x=186, y=320
+          x in (greenCenterX - 4)..(greenCenterX + 4) && y in (greenCenterY - 6)..(greenCenterY + 6) -> green
+          x in 164..198 && y in (greenCenterY - 6)..(greenCenterY + 6) -> orange
+          dist <= 8f -> hand
+          else -> bg
+        }
+      }
+    }
+
+    val lightGeo = ClockTargetDetector.detectClockTargetFromPixels(w, h, pixelAt = makeFrame(darkTheme = false))
+    assertNotNull(lightGeo)
+    assertEquals(BackgroundType.LIGHT, lightGeo!!.detectedBackgroundType)
+    assertEquals(HandMode.DARK_HAND, lightGeo.detectedHandMode)
+    assertTrue("Expected luminance > 128 for Light Mode", lightGeo.faceBackgroundLum > 128)
+    assertEquals(greenCenterX.toFloat(), lightGeo.zoneCenterX.toFloat(), 2f)
+    assertEquals(greenCenterY.toFloat(), lightGeo.zoneCenterY.toFloat(), 2f)
+
+    val darkGeo = ClockTargetDetector.detectClockTargetFromPixels(w, h, pixelAt = makeFrame(darkTheme = true))
+    assertNotNull(darkGeo)
+    assertEquals(BackgroundType.DARK, darkGeo!!.detectedBackgroundType)
+    assertEquals(HandMode.LIGHT_HAND, darkGeo.detectedHandMode)
+    assertTrue("Expected luminance <= 128 for Dark Mode", darkGeo.faceBackgroundLum <= 128)
+    assertEquals(greenCenterX.toFloat(), darkGeo.zoneCenterX.toFloat(), 2f)
+    assertEquals(greenCenterY.toFloat(), darkGeo.zoneCenterY.toFloat(), 2f)
+  }
+
+  @Test
+  fun findBottomActionButton_prefersGreenStop_thenFallsBackToLightBlueStart() {
+    val w = 360
+    val h = 780
+    val white = rgb(255, 255, 255)
+    val greenStop = rgb(46, 204, 113)
+    val blueStart = rgb(135, 196, 250)
+
+    // Wide green Stop button at Y = 82%..87% (center ~658)
+    val greenFrame: (Int, Int) -> Int = { x, y ->
+      if (x in 54..306 && y in 638..678) greenStop else white
+    }
+    val stopBtn = ClockTargetDetector.findBottomActionButton(w, h, greenFrame)
+    assertNotNull("Expected wide green Stop button to be found", stopBtn)
+    assertEquals(180f, stopBtn!!.first.toFloat(), 8f)
+    assertEquals(658f, stopBtn.second.toFloat(), 8f)
+
+    // Wide light-blue Start button when no green Stop button exists
+    val blueFrame: (Int, Int) -> Int = { x, y ->
+      if (x in 54..306 && y in 638..678) blueStart else white
+    }
+    val startBtn = ClockTargetDetector.findBottomActionButton(w, h, blueFrame)
+    assertNotNull("Expected wide light-blue Start button fallback", startBtn)
+    assertEquals(180f, startBtn!!.first.toFloat(), 8f)
+    assertEquals(658f, startBtn.second.toFloat(), 8f)
+  }
+
+  @Test
+  fun isTargetCoveredByHand_separatesGreenBullseyeFromBlackAndWhiteHands() {
+    // Green Bullseye (90, 185, 69) must NOT trigger in either theme
+    assertFalse(ClockTargetDetector.isTargetCoveredByHand(90, 185, 69, HandMode.DARK_HAND, 80))
+    assertFalse(ClockTargetDetector.isTargetCoveredByHand(90, 185, 69, HandMode.LIGHT_HAND, 180))
+
+    // Black hand triggers ONLY in Light Mode (DARK_HAND), even if configured threshold was high (180)
+    assertTrue(ClockTargetDetector.isTargetCoveredByHand(12, 12, 14, HandMode.DARK_HAND, 180))
+    assertFalse(ClockTargetDetector.isTargetCoveredByHand(12, 12, 14, HandMode.LIGHT_HAND, 180))
+
+    // White hand triggers ONLY in Dark Mode (LIGHT_HAND), even if configured threshold was low (80)
+    assertTrue(ClockTargetDetector.isTargetCoveredByHand(245, 245, 248, HandMode.LIGHT_HAND, 80))
+    assertFalse(ClockTargetDetector.isTargetCoveredByHand(245, 245, 248, HandMode.DARK_HAND, 80))
+  }
+
+  @Test
+  fun detectHandSignedAngle_returnsExactAtan2SignedDegrees_lightAndDarkModes() {
+    val w = 360
+    val h = 780
+    val cx = 180
+    val cy = 382
+    val r = 100f
+
+    val testAngles = listOf(0f, 2f, -2f, 45f, 90f, -90f, 135f, -135f)
+    for (darkTheme in listOf(false, true)) {
+      for (expected in testAngles) {
+        val pixels =
+          renderSyntheticClock(
+            width = w,
+            height = h,
+            pivotX = cx,
+            pivotY = cy,
+            radius = r,
+            handAngleClockDeg = expected,
+            darkTheme = darkTheme,
+            includeGreenYellowTarget = true,
+          )
+        val detected =
+          ClockTargetDetector.detectHandSignedAngleFromPixels(w, h, cx, cy, r, pixels)
+        assertNotNull("Expected angle $expected (dark=$darkTheme) to be detected", detected)
+        val err = kotlin.math.abs(ClockTargetDetector.shortestAngleDiffDeg(expected, detected!!))
+        assertTrue(
+          "Signed angle error too large for $expected (dark=$darkTheme): got $detected (err=$err)",
+          err <= 2.5f,
+        )
+      }
+    }
+  }
+
+  @Test
+  fun detectHandSignedAngle_ignoresSemiTransparentCenterline() {
+    val w = 360
+    val h = 780
+    val cx = 180
+    val cy = 382
+    val r = 100f
+
+    // White face with a faint translucent green centerline (blended RGB delta ~34 < 52) and NO real hand.
+    val white = rgb(252, 252, 252)
+    val faintCenterline = rgb(195, 232, 208)
+    val pixels: (Int, Int) -> Int = { x, y ->
+      if (kotlin.math.abs(x - cx) <= 1 && y in (cy - r.toInt())..(cy + r.toInt())) faintCenterline
+      else white
+    }
+
+    val detected = ClockTargetDetector.detectHandSignedAngleFromPixels(w, h, cx, cy, r, pixels)
+    assertEquals("Faint centerline alone must not trigger a hand detection", null, detected)
+  }
+
+  @Test
+  fun shouldTriggerAtSignedAngle_respectsToleranceAndOffset() {
+    // Default ±2.5° tolerance at 0° offset
+    assertTrue(ClockTargetDetector.shouldTriggerAtSignedAngle(0f, RotationDirection.CLOCKWISE, 0f))
+    assertTrue(ClockTargetDetector.shouldTriggerAtSignedAngle(2.4f, RotationDirection.CLOCKWISE, 0f))
+    assertTrue(ClockTargetDetector.shouldTriggerAtSignedAngle(-2.4f, RotationDirection.COUNTER_CLOCKWISE, 0f))
+    assertFalse(ClockTargetDetector.shouldTriggerAtSignedAngle(3.2f, RotationDirection.CLOCKWISE, 0f))
+    assertFalse(ClockTargetDetector.shouldTriggerAtSignedAngle(-3.2f, RotationDirection.COUNTER_CLOCKWISE, 0f))
+
+    // +3° offset fires earlier (CW approaching from -3° -> shifted to 0°; CCW approaching from +3° -> shifted to 0°)
+    assertTrue(ClockTargetDetector.shouldTriggerAtSignedAngle(-3.0f, RotationDirection.CLOCKWISE, 3.0f))
+    assertTrue(ClockTargetDetector.shouldTriggerAtSignedAngle(3.0f, RotationDirection.COUNTER_CLOCKWISE, 3.0f))
+  }
 }

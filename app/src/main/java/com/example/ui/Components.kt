@@ -704,22 +704,19 @@ fun TelemetryReadoutCard(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
+        val diameter = (state.circleRadiusPx * 2f).roundToInt()
         CoordinateBadge(
           label = stringResource(R.string.label_zone_status),
-          coords =
-            if (state.isZoneLocked) {
-              val rPx = state.detectedClockRadius.roundToInt()
-              if (rPx > 0) "${stringResource(R.string.status_zone_locked)} · R:${rPx}px"
-              else stringResource(R.string.status_zone_locked)
-            } else {
-              stringResource(R.string.status_zone_scanning)
-            },
-          dotColor = if (state.isZoneLocked) ArmedEmerald else WarningAmber,
-          dotDescription = "Clock face 0° lock status",
+          coords = "${stringResource(R.string.status_zone_locked)} · Ø${diameter}px",
+          dotColor = if (state.isMonitoring) ArmedEmerald else WarningAmber,
+          dotDescription = "Clock trigger window status",
           modifier = Modifier.weight(1f),
         )
         val angleText =
-          state.currentHandAngleDeg?.let { "${it.roundToInt()}°" } ?: "--°"
+          state.currentHandAngleDeg?.let { a ->
+            val sign = if (a > 0.05f) "+" else ""
+            "$sign${"%.1f".format(a)}°"
+          } ?: "--.-°"
         val dirText =
           when (state.rotationDirection) {
             RotationDirection.CLOCKWISE -> "CW ↻ ${abs(state.angularSpeedDegPerSec).roundToInt()}°/s"
@@ -730,7 +727,7 @@ fun TelemetryReadoutCard(
           label = stringResource(R.string.label_hand_tracking),
           coords = "$angleText · $dirText",
           dotColor = if (state.rotationDirection != RotationDirection.UNKNOWN) ArmedEmerald else TapBlue,
-          dotDescription = "Clock hand angle and rotation direction",
+          dotDescription = "Clock hand signed angle and rotation direction",
           modifier = Modifier.weight(1f),
         )
       }
@@ -744,10 +741,16 @@ fun TelemetryReadoutCard(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+      val m1Label =
+        if (state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE) {
+          "${state.circleCenterX}, ${state.circleCenterY} · Ø${(state.circleRadiusPx * 2f).roundToInt()}"
+        } else {
+          "${state.marker1X}, ${state.marker1Y}"
+        }
       CoordinateBadge(
         label = stringResource(R.string.label_marker_1),
-        coords = "${state.marker1X}, ${state.marker1Y}",
-        dotColor = if (state.isZoneLocked) ArmedEmerald else SensorRed,
+        coords = m1Label,
+        dotColor = if (state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE) ArmedEmerald else SensorRed,
         dotDescription = stringResource(R.string.cd_marker_1_badge),
         modifier = Modifier.weight(1f),
       )

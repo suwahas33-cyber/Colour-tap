@@ -84,6 +84,10 @@ data class ClickEngineState(
   val marker1Y: Int = 966,
   val marker2X: Int = 540,
   val marker2Y: Int = 1966,
+  val circleCenterX: Int = 540,
+  val circleCenterY: Int = 1147,
+  val circleRadiusPx: Float = 181f,
+  val angleOffsetDeg: Float = DEFAULT_ANGLE_OFFSET_DEG,
   val darkThreshold: Int = DEFAULT_DARK_THRESHOLD,
   val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
   val tapDurationMs: Long = DEFAULT_TAP_DURATION_MS,
@@ -100,6 +104,7 @@ data class ClickEngineState(
   val detectedPivotX: Int = 0,
   val detectedPivotY: Int = 0,
   val detectedClockRadius: Float = 0f,
+  val detectedBackgroundType: BackgroundType? = null,
   val tapCount: Int = 0,
   val lastTriggerTimestampMs: Long = 0L,
   val statusMessage: String? = null,
@@ -125,9 +130,13 @@ data class ClickEngineState(
   companion object {
     const val DEFAULT_DARK_THRESHOLD = 80
     const val DEFAULT_LIGHT_THRESHOLD = 180
-    const val DEFAULT_COOLDOWN_MS = 500L
+    const val DEFAULT_COOLDOWN_MS = 1000L
     const val DEFAULT_TAP_DURATION_MS = 20L
     const val DEFAULT_LEAD_TIME_MS = 48L
+    const val DEFAULT_ANGLE_OFFSET_DEG = 0f
+    const val TRIGGER_TOLERANCE_DEG = 2.5f
+    const val MIN_CIRCLE_RADIUS_PX = 60f
+    const val MAX_CIRCLE_RADIUS_PX = 520f
 
     fun matchesHandColor(
       r: Int,
@@ -160,6 +169,10 @@ object AutoClickState {
   private const val KEY_COOLDOWN = "cooldown_ms"
   private const val KEY_TAP_DURATION = "tap_duration_ms"
   private const val KEY_LEAD_TIME = "lead_time_ms"
+  private const val KEY_CIRCLE_CX = "circle_cx"
+  private const val KEY_CIRCLE_CY = "circle_cy"
+  private const val KEY_CIRCLE_RADIUS = "circle_radius_px"
+  private const val KEY_ANGLE_OFFSET = "angle_offset_deg"
 
   private const val KEY_CAL_HAS_PROFILE = "cal_has_profile"
   private const val KEY_CAL_COLOR_NAME = "cal_color_name"
@@ -190,6 +203,9 @@ object AutoClickState {
     val defaultM1Y = (screenHeight * 0.413f).toInt().coerceAtLeast(200)
     val defaultM2X = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
     val defaultM2Y = (screenHeight * 0.84f).toInt().coerceAtLeast(400)
+    val defaultCircleX = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
+    val defaultCircleY = (screenHeight * 0.49f).toInt().coerceAtLeast(200)
+    val defaultCircleRadius = (screenWidth * 0.168f).coerceIn(ClickEngineState.MIN_CIRCLE_RADIUS_PX, ClickEngineState.MAX_CIRCLE_RADIUS_PX)
 
     if (!initializedPrefs) {
       initializedPrefs = true
@@ -251,11 +267,21 @@ object AutoClickState {
           marker1Y = prefs.getInt(KEY_MARKER_1_Y, defaultM1Y),
           marker2X = prefs.getInt(KEY_MARKER_2_X, defaultM2X),
           marker2Y = prefs.getInt(KEY_MARKER_2_Y, defaultM2Y),
+          circleCenterX = prefs.getInt(KEY_CIRCLE_CX, defaultCircleX),
+          circleCenterY = prefs.getInt(KEY_CIRCLE_CY, defaultCircleY),
+          circleRadiusPx =
+            prefs
+              .getFloat(KEY_CIRCLE_RADIUS, defaultCircleRadius)
+              .coerceIn(ClickEngineState.MIN_CIRCLE_RADIUS_PX, (screenWidth * 0.48f).coerceAtLeast(120f)),
+          angleOffsetDeg =
+            prefs
+              .getFloat(KEY_ANGLE_OFFSET, ClickEngineState.DEFAULT_ANGLE_OFFSET_DEG)
+              .coerceIn(-5f, 5f),
           darkThreshold = threshold,
           cooldownMs =
             prefs
               .getLong(KEY_COOLDOWN, ClickEngineState.DEFAULT_COOLDOWN_MS)
-              .coerceIn(100L, 2000L),
+              .coerceIn(100L, 2500L),
           tapDurationMs =
             prefs
               .getLong(KEY_TAP_DURATION, ClickEngineState.DEFAULT_TAP_DURATION_MS)
@@ -437,16 +463,21 @@ object AutoClickState {
   fun updateClockLock(geometry: ClockGeometry?) {
     _state.update { current ->
       if (geometry == null) {
-        current.copy(isZoneLocked = false, detectedClockRadius = 0f)
+        current.copy(isZoneLocked = false, detectedClockRadius = 0f, detectedBackgroundType = null)
       } else {
+        val autoThreshold =
+          ClockTargetDetector.effectiveTriggerThreshold(geometry.detectedHandMode, current.darkThreshold)
         current.copy(
           isZoneLocked = true,
+          handMode = geometry.detectedHandMode,
+          darkThreshold = autoThreshold,
           marker1X = geometry.zoneCenterX,
           marker1Y = geometry.zoneCenterY,
           detectedZoneWidthPx = geometry.zoneWidthPx,
           detectedPivotX = geometry.pivotX,
           detectedPivotY = geometry.pivotY,
           detectedClockRadius = geometry.clockRadius,
+          detectedBackgroundType = geometry.detectedBackgroundType,
         )
       }
     }
@@ -490,13 +521,55 @@ object AutoClickState {
     }
   }
 
+  fun updateCircleOverlay(
+    context: Context,
+    centerX: Int,
+    centerY: Int,
+    radiusPx: Float,
+    persist: Boolean = true,
+  ) {
+    val safeRadius = radiusPx.coerceIn(ClickEngineState.MIN_CIRCLE_RADIUS_PX, ClickEngineState.MAX_CIRCLE_RADIUS_PX)
+    _state.update {
+      it.copy(
+        circleCenterX = centerX,
+        circleCenterY = centerY,
+        circleRadiusPx = safeRadius,
+        detectedPivotX = centerX,
+        detectedPivotY = centerY,
+        detectedClockRadius = safeRadius,
+      )
+    }
+    if (persist) {
+      context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putInt(KEY_CIRCLE_CX, centerX)
+        .putInt(KEY_CIRCLE_CY, centerY)
+        .putFloat(KEY_CIRCLE_RADIUS, safeRadius)
+        .apply()
+    }
+  }
+
+  fun updateAngleOffsetDeg(context: Context, offsetDeg: Float) {
+    val clamped = offsetDeg.coerceIn(-5f, 5f)
+    _state.update { it.copy(angleOffsetDeg = clamped) }
+    context.applicationContext
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putFloat(KEY_ANGLE_OFFSET, clamped)
+      .apply()
+  }
+
   fun resetMarkers(context: Context, screenWidth: Int, screenHeight: Int) {
     val m1x = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
     val m1y = (screenHeight * 0.413f).toInt().coerceAtLeast(200)
     val m2x = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
     val m2y = (screenHeight * 0.84f).toInt().coerceAtLeast(400)
+    val circleY = (screenHeight * 0.49f).toInt().coerceAtLeast(200)
+    val circleR = (screenWidth * 0.168f).coerceIn(ClickEngineState.MIN_CIRCLE_RADIUS_PX, ClickEngineState.MAX_CIRCLE_RADIUS_PX)
     updateMarker1(context, m1x, m1y, persist = true)
     updateMarker2(context, m2x, m2y, persist = true)
+    updateCircleOverlay(context, m1x, circleY, circleR, persist = true)
   }
 
   fun updateThreshold(context: Context, threshold: Int) {
@@ -510,7 +583,7 @@ object AutoClickState {
   }
 
   fun updateCooldownMs(context: Context, cooldownMs: Long) {
-    val clamped = cooldownMs.coerceIn(100L, 2000L)
+    val clamped = cooldownMs.coerceIn(100L, 2500L)
     _state.update { it.copy(cooldownMs = clamped) }
     context.applicationContext
       .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
