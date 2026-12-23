@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer red target ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,30 A24,24 0 1,1 53.99,30 Z"
+        android:strokeWidth="6"
+        android:strokeColor="#FFFF4D4F" />
+    <!-- Top, bottom, left, right crosshair ticks -->
+    <path
+        android:fillColor="#FFFF4D4F"
+        android:pathData="M51.5,20h5v11h-5z M51.5,77h5v11h-5z M20,51.5h11v5h-11z M77,51.5h11v5h-11z" />
+    <!-- Inner white precision ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,43 A11,11 0 1,1 53.99,43 Z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#E6F0F4F8" />
+    <!-- Center blue tap point dot -->
+    <path
+        android:fillColor="#FF2F81F7"
+        android:pathData="M54,47 A7,7 0 1,1 53.99,47 Z" />
+</vector>

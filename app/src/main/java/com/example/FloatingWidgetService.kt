@@ -1,0 +1,661 @@
+package com.example
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlin.math.abs
+
+/**
+ * Foreground service managing the floating control bar, draggable Marker 1 & Marker 2
+ * overlays, and the real-time MediaProjection color-detection engine.
+ */
+class FloatingWidgetService : Service() {
+
+  private lateinit var windowManager: WindowManager
+  private val mainHandler = Handler(Looper.getMainLooper())
+
+  private var controlBarView: View? = null
+  private var controlBarParams: WindowManager.LayoutParams? = null
+
+  private var sensorMarkerView: SensorMarkerView? = null
+  private var sensorMarkerParams: WindowManager.LayoutParams? = null
+
+  private var tapMarkerView: TapMarkerView? = null
+  private var tapMarkerParams: WindowManager.LayoutParams? = null
+
+  private var statusTextView: TextView? = null
+  private var tapsTextView: TextView? = null
+  private var startStopButton: TextView? = null
+  private var colorSwatchView: View? = null
+
+  private var colorMonitor: ScreenColorMonitor? = null
+  private var isMonitoring: Boolean = false
+
+  private var screenWidth: Int = 1080
+  private var screenHeight: Int = 2400
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onCreate() {
+    super.onCreate()
+    windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    refreshScreenDimensions()
+    AutoClickState.loadPreferences(this, screenWidth, screenHeight)
+    createNotificationChannel()
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_STOP) {
+      shutdownAndStop()
+      return START_NOT_STICKY
+    }
+
+    if (intent?.action == ACTION_RESET_MARKERS) {
+      applyMarkerPositionsFromState()
+      return START_STICKY
+    }
+
+    if (intent?.action == ACTION_SYNC_PARAMS) {
+      syncMonitorCoordinates()
+      return START_STICKY
+    }
+
+    // MUST call startForeground with mediaProjection type before acquiring MediaProjection.
+    startForegroundNotification(isArmed = isMonitoring)
+
+    if (controlBarView == null) {
+      setupOverlayViews()
+      AutoClickState.setOverlayActive(true)
+    }
+
+    if (colorMonitor == null) {
+      colorMonitor =
+        ScreenColorMonitor(
+          context = this,
+          onColorSampled = { r, g, b, isDark ->
+            AutoClickState.updateSampledColor(r, g, b)
+            mainHandler.post { updateLiveColorUi(r, g, b, isDark) }
+          },
+          onDarkTriggered = { timestampMs ->
+            handleDarkTrigger(timestampMs)
+          },
+          onProjectionStopped = {
+            mainHandler.post {
+              isMonitoring = false
+              AutoClickState.clearProjectionToken(getString(R.string.msg_projection_stopped))
+              applyArmedStateToUi(false)
+              Toast.makeText(
+                this,
+                getString(R.string.msg_projection_stopped),
+                Toast.LENGTH_SHORT,
+              ).show()
+            }
+          },
+        )
+    }
+
+    return START_STICKY
+  }
+
+  private fun setupOverlayViews() {
+    val overlayType =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+      } else {
+        @Suppress("DEPRECATION")
+        WindowManager.LayoutParams.TYPE_PHONE
+      }
+
+    val markerSizePx = dpToPx(SensorMarkerView.MARKER_SIZE_DP)
+    val state = AutoClickState.state.value
+
+    // Marker 1 (Target Sensor - Red Ring / Crosshair)
+    val m1View = SensorMarkerView(this)
+    val m1Params =
+      createMarkerLayoutParams(
+        overlayType = overlayType,
+        sizePx = markerSizePx,
+        x = (state.marker1X - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0)),
+        y = (state.marker1Y - markerSizePx / 2).coerceIn(0, (screenHeight - markerSizePx).coerceAtLeast(0)),
+      )
+    sensorMarkerView = m1View
+    sensorMarkerParams = m1Params
+    attachMarkerDragListener(m1View, m1Params) { centerX, centerY ->
+      AutoClickState.updateMarker1(this, centerX, centerY, persist = true)
+      syncMonitorCoordinates()
+    }
+    windowManager.addView(m1View, m1Params)
+
+    // Marker 2 (Tap Point - Blue Circle)
+    val m2View = TapMarkerView(this)
+    val m2Params =
+      createMarkerLayoutParams(
+        overlayType = overlayType,
+        sizePx = markerSizePx,
+        x = (state.marker2X - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0)),
+        y = (state.marker2Y - markerSizePx / 2).coerceIn(0, (screenHeight - markerSizePx).coerceAtLeast(0)),
+      )
+    tapMarkerView = m2View
+    tapMarkerParams = m2Params
+    attachMarkerDragListener(m2View, m2Params) { centerX, centerY ->
+      AutoClickState.updateMarker2(this, centerX, centerY, persist = true)
+    }
+    windowManager.addView(m2View, m2Params)
+
+    // Floating Control Bar
+    val barView = LayoutInflater.from(this).inflate(R.layout.layout_floating_control, null)
+    val barParams =
+      WindowManager.LayoutParams(
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        overlayType,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT,
+      ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        x = dpToPx(16f)
+        y = dpToPx(96f)
+      }
+    controlBarView = barView
+    controlBarParams = barParams
+
+    statusTextView = barView.findViewById(R.id.tv_floating_status)
+    tapsTextView = barView.findViewById(R.id.tv_floating_taps)
+    startStopButton = barView.findViewById(R.id.btn_start_stop)
+    colorSwatchView = barView.findViewById(R.id.view_color_swatch)
+
+    val dragHandle = barView.findViewById<View>(R.id.btn_drag_handle)
+    attachControlBarDragListener(dragHandle, barView, barParams)
+
+    startStopButton?.setOnClickListener {
+      toggleMonitoring()
+    }
+
+    barView.findViewById<View>(R.id.btn_close_overlay).setOnClickListener {
+      shutdownAndStop()
+    }
+
+    windowManager.addView(barView, barParams)
+    applyArmedStateToUi(false)
+    updateTapCounterText(AutoClickState.state.value.tapCount)
+  }
+
+  private fun createMarkerLayoutParams(
+    overlayType: Int,
+    sizePx: Int,
+    x: Int,
+    y: Int,
+  ): WindowManager.LayoutParams {
+    val flags =
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+
+    return WindowManager.LayoutParams(
+      sizePx,
+      sizePx,
+      overlayType,
+      flags,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.TOP or Gravity.START
+      this.x = x
+      this.y = y
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
+    }
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
+  private fun attachMarkerDragListener(
+    view: View,
+    params: WindowManager.LayoutParams,
+    onCenterUpdated: (centerX: Int, centerY: Int) -> Unit,
+  ) {
+    var initialX = 0
+    var initialY = 0
+    var initialTouchX = 0f
+    var initialTouchY = 0f
+
+    view.setOnTouchListener { _, event ->
+      if (isMonitoring) return@setOnTouchListener false
+
+      when (event.action) {
+        MotionEvent.ACTION_DOWN -> {
+          initialX = params.x
+          initialY = params.y
+          initialTouchX = event.rawX
+          initialTouchY = event.rawY
+          true
+        }
+        MotionEvent.ACTION_MOVE -> {
+          val newX = (initialX + (event.rawX - initialTouchX)).toInt()
+          val newY = (initialY + (event.rawY - initialTouchY)).toInt()
+          params.x = newX.coerceIn(-view.width / 4, (screenWidth - view.width * 3 / 4).coerceAtLeast(0))
+          params.y = newY.coerceIn(-view.height / 4, (screenHeight - view.height * 3 / 4).coerceAtLeast(0))
+          safeUpdateViewLayout(view, params)
+          true
+        }
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+          val center = getViewScreenCenter(view, params)
+          onCenterUpdated(center.first, center.second)
+          true
+        }
+        else -> false
+      }
+    }
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
+  private fun attachControlBarDragListener(
+    handle: View,
+    barView: View,
+    params: WindowManager.LayoutParams,
+  ) {
+    var initialX = 0
+    var initialY = 0
+    var initialTouchX = 0f
+    var initialTouchY = 0f
+
+    handle.setOnTouchListener { _, event ->
+      when (event.action) {
+        MotionEvent.ACTION_DOWN -> {
+          initialX = params.x
+          initialY = params.y
+          initialTouchX = event.rawX
+          initialTouchY = event.rawY
+          true
+        }
+        MotionEvent.ACTION_MOVE -> {
+          val dx = event.rawX - initialTouchX
+          val dy = event.rawY - initialTouchY
+          if (abs(dx) > 1f || abs(dy) > 1f) {
+            params.x = (initialX + dx).toInt().coerceIn(0, (screenWidth - barView.width).coerceAtLeast(0))
+            params.y = (initialY + dy).toInt().coerceIn(0, (screenHeight - barView.height).coerceAtLeast(0))
+            safeUpdateViewLayout(barView, params)
+          }
+          true
+        }
+        else -> false
+      }
+    }
+  }
+
+  private fun toggleMonitoring() {
+    if (isMonitoring) {
+      stopMonitoring()
+    } else {
+      startMonitoring()
+    }
+  }
+
+  private fun startMonitoring() {
+    if (!AutoClickAccessibilityService.isEnabled(this) || AutoClickAccessibilityService.instance == null) {
+      val msg = getString(R.string.msg_accessibility_required)
+      AutoClickState.setStatusMessage(msg)
+      Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+      return
+    }
+
+    val monitor = colorMonitor ?: return
+    if (!monitor.isSessionActive) {
+      val code = AutoClickState.projectionResultCode
+      val data = AutoClickState.projectionResultData
+      if (code == null || data == null) {
+        val msg = getString(R.string.msg_projection_required)
+        AutoClickState.setStatusMessage(msg)
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        return
+      }
+
+      // Ensure service is in foreground with mediaProjection type before starting capture.
+      startForegroundNotification(isArmed = false)
+      val started = monitor.startSession(code, data)
+      if (!started) {
+        val msg = getString(R.string.msg_projection_required)
+        AutoClickState.clearProjectionToken(msg)
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        return
+      }
+    }
+
+    // Lock in exact screen coordinates before flipping markers to pass-through mode.
+    val m1Center =
+      sensorMarkerView?.let { v ->
+        sensorMarkerParams?.let { p -> getViewScreenCenter(v, p) }
+      }
+    val m2Center =
+      tapMarkerView?.let { v ->
+        tapMarkerParams?.let { p -> getViewScreenCenter(v, p) }
+      }
+
+    if (m1Center != null) {
+      AutoClickState.updateMarker1(this, m1Center.first, m1Center.second, persist = true)
+    }
+    if (m2Center != null) {
+      AutoClickState.updateMarker2(this, m2Center.first, m2Center.second, persist = true)
+    }
+
+    syncMonitorCoordinates()
+    isMonitoring = true
+    monitor.setSampling(true)
+    AutoClickState.setMonitoring(true)
+    applyArmedStateToUi(true)
+    startForegroundNotification(isArmed = true)
+  }
+
+  private fun stopMonitoring() {
+    isMonitoring = false
+    colorMonitor?.setSampling(false)
+    AutoClickState.setMonitoring(false)
+    applyArmedStateToUi(false)
+    startForegroundNotification(isArmed = false)
+  }
+
+  private fun syncMonitorCoordinates() {
+    val state = AutoClickState.state.value
+    colorMonitor?.updateParameters(
+      x = state.marker1X,
+      y = state.marker1Y,
+      threshold = state.darkThreshold,
+      cooldownMs = state.cooldownMs,
+    )
+  }
+
+  private fun handleDarkTrigger(timestampMs: Long) {
+    val state = AutoClickState.state.value
+    val service = AutoClickAccessibilityService.instance ?: return
+
+    mainHandler.post {
+      val m2Center =
+        tapMarkerView?.let { v ->
+          tapMarkerParams?.let { p -> getViewScreenCenter(v, p) }
+        } ?: (state.marker2X to state.marker2Y)
+
+      val dispatched =
+        service.performTap(
+          x = m2Center.first.toFloat(),
+          y = m2Center.second.toFloat(),
+          durationMs = state.tapDurationMs,
+        )
+
+      if (dispatched) {
+        AutoClickState.recordTap(timestampMs)
+        tapMarkerView?.triggerTapPulse()
+        updateTapCounterText(AutoClickState.state.value.tapCount)
+      }
+    }
+  }
+
+  private fun applyArmedStateToUi(armed: Boolean) {
+    // CRITICAL: Set FLAG_NOT_TOUCHABLE on markers when armed so dispatchGesture taps
+    // go straight through Marker 2 to the target app's Stop button underneath!
+    updateMarkerTouchability(sensorMarkerView, sensorMarkerParams, touchable = !armed)
+    updateMarkerTouchability(tapMarkerView, tapMarkerParams, touchable = !armed)
+    sensorMarkerView?.isArmed = armed
+    tapMarkerView?.isArmed = armed
+
+    statusTextView?.text =
+      getString(if (armed) R.string.floating_status_armed else R.string.floating_status_idle)
+    statusTextView?.setTextColor(
+      Color.parseColor(if (armed) "#FF2ECC71" else "#FFF0F4F8"),
+    )
+
+    startStopButton?.apply {
+      text = getString(if (armed) R.string.btn_stop else R.string.btn_start)
+      setBackgroundResource(if (armed) R.drawable.bg_btn_stop else R.drawable.bg_btn_start)
+      setTextColor(Color.parseColor(if (armed) "#FFFFFFFF" else "#FF08140C"))
+    }
+  }
+
+  private fun updateMarkerTouchability(
+    view: View?,
+    params: WindowManager.LayoutParams?,
+    touchable: Boolean,
+  ) {
+    if (view == null || params == null) return
+    params.flags =
+      if (touchable) {
+        params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+      } else {
+        params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+      }
+    safeUpdateViewLayout(view, params)
+  }
+
+  private fun applyMarkerPositionsFromState() {
+    val state = AutoClickState.state.value
+    val markerSizePx = dpToPx(SensorMarkerView.MARKER_SIZE_DP)
+
+    sensorMarkerView?.let { v ->
+      sensorMarkerParams?.let { p ->
+        p.x = (state.marker1X - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0))
+        p.y = (state.marker1Y - markerSizePx / 2).coerceIn(0, (screenHeight - markerSizePx).coerceAtLeast(0))
+        safeUpdateViewLayout(v, p)
+      }
+    }
+    tapMarkerView?.let { v ->
+      tapMarkerParams?.let { p ->
+        p.x = (state.marker2X - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0))
+        p.y = (state.marker2Y - markerSizePx / 2).coerceIn(0, (screenHeight - markerSizePx).coerceAtLeast(0))
+        safeUpdateViewLayout(v, p)
+      }
+    }
+    syncMonitorCoordinates()
+  }
+
+  private fun updateLiveColorUi(r: Int, g: Int, b: Int, isDark: Boolean) {
+    val swatch = colorSwatchView ?: return
+    val drawable =
+      GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.rgb(r, g, b))
+        setStroke(
+          dpToPx(1.5f),
+          if (isDark) Color.parseColor("#FFFF4D4F") else Color.parseColor("#FF2ECC71"),
+        )
+      }
+    swatch.background = drawable
+  }
+
+  private fun updateTapCounterText(count: Int) {
+    tapsTextView?.text = if (count == 1) "1 tap" else "$count taps"
+  }
+
+  private fun getViewScreenCenter(view: View, params: WindowManager.LayoutParams): Pair<Int, Int> {
+    val location = IntArray(2)
+    view.getLocationOnScreen(location)
+    val w = if (view.width > 0) view.width else params.width
+    val h = if (view.height > 0) view.height else params.height
+    return (location[0] + w / 2) to (location[1] + h / 2)
+  }
+
+  private fun safeUpdateViewLayout(view: View, params: WindowManager.LayoutParams) {
+    try {
+      windowManager.updateViewLayout(view, params)
+    } catch (_: IllegalArgumentException) {
+      // View already detached during shutdown.
+    }
+  }
+
+  private fun removeOverlayView(view: View?) {
+    if (view == null) return
+    try {
+      windowManager.removeView(view)
+    } catch (_: IllegalArgumentException) {
+      // Already removed.
+    }
+  }
+
+  private fun startForegroundNotification(isArmed: Boolean) {
+    val notification = buildNotification(isArmed)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      startForeground(
+        NOTIFICATION_ID,
+        notification,
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+      )
+    } else {
+      startForeground(NOTIFICATION_ID, notification)
+    }
+  }
+
+  private fun buildNotification(isArmed: Boolean): Notification {
+    val openAppIntent =
+      PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        },
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+      )
+
+    val stopIntent =
+      PendingIntent.getService(
+        this,
+        1,
+        Intent(this, FloatingWidgetService::class.java).apply { action = ACTION_STOP },
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+      )
+
+    val title =
+      getString(if (isArmed) R.string.notification_title_armed else R.string.notification_title_running)
+    val text =
+      getString(if (isArmed) R.string.notification_text_armed else R.string.notification_text_running)
+
+    return NotificationCompat.Builder(this, CHANNEL_ID)
+      .setSmallIcon(R.mipmap.ic_launcher)
+      .setContentTitle(title)
+      .setContentText(text)
+      .setOngoing(true)
+      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setContentIntent(openAppIntent)
+      .addAction(0, getString(R.string.notification_action_close), stopIntent)
+      .build()
+  }
+
+  private fun createNotificationChannel() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val manager = getSystemService(NotificationManager::class.java)
+      val channel =
+        NotificationChannel(
+          CHANNEL_ID,
+          getString(R.string.notification_channel_name),
+          NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+          description = getString(R.string.notification_channel_description)
+          setShowBadge(false)
+        }
+      manager.createNotificationChannel(channel)
+    }
+  }
+
+  private fun shutdownAndStop() {
+    isMonitoring = false
+    colorMonitor?.release()
+    colorMonitor = null
+
+    removeOverlayView(controlBarView)
+    removeOverlayView(sensorMarkerView)
+    removeOverlayView(tapMarkerView)
+    controlBarView = null
+    sensorMarkerView = null
+    tapMarkerView = null
+
+    AutoClickState.setOverlayActive(false)
+    // Projection tokens cannot be reused after a MediaProjection session stops on Android 14+.
+    AutoClickState.clearProjectionToken()
+
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    stopSelf()
+  }
+
+  override fun onDestroy() {
+    colorMonitor?.release()
+    colorMonitor = null
+    removeOverlayView(controlBarView)
+    removeOverlayView(sensorMarkerView)
+    removeOverlayView(tapMarkerView)
+    controlBarView = null
+    sensorMarkerView = null
+    tapMarkerView = null
+    AutoClickState.setOverlayActive(false)
+    super.onDestroy()
+  }
+
+  private fun refreshScreenDimensions() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val bounds = windowManager.maximumWindowMetrics.bounds
+      screenWidth = bounds.width().coerceAtLeast(1)
+      screenHeight = bounds.height().coerceAtLeast(1)
+    } else {
+      val metrics = DisplayMetrics()
+      @Suppress("DEPRECATION")
+      windowManager.defaultDisplay.getRealMetrics(metrics)
+      screenWidth = metrics.widthPixels.coerceAtLeast(1)
+      screenHeight = metrics.heightPixels.coerceAtLeast(1)
+    }
+  }
+
+  private fun dpToPx(dp: Float): Int =
+    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, resources.displayMetrics).toInt()
+
+  companion object {
+    const val CHANNEL_ID = "colortap_monitor_channel"
+    const val NOTIFICATION_ID = 4201
+    const val ACTION_START = "com.example.action.START_OVERLAY"
+    const val ACTION_STOP = "com.example.action.STOP_OVERLAY"
+    const val ACTION_RESET_MARKERS = "com.example.action.RESET_MARKERS"
+    const val ACTION_SYNC_PARAMS = "com.example.action.SYNC_PARAMS"
+
+    fun startOverlay(context: Context) {
+      val intent = Intent(context, FloatingWidgetService::class.java).apply { action = ACTION_START }
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun stopOverlay(context: Context) {
+      val intent = Intent(context, FloatingWidgetService::class.java).apply { action = ACTION_STOP }
+      context.startService(intent)
+    }
+
+    fun applyResetMarkers(context: Context) {
+      val intent =
+        Intent(context, FloatingWidgetService::class.java).apply { action = ACTION_RESET_MARKERS }
+      context.startService(intent)
+    }
+
+    fun syncParams(context: Context) {
+      val intent =
+        Intent(context, FloatingWidgetService::class.java).apply { action = ACTION_SYNC_PARAMS }
+      context.startService(intent)
+    }
+  }
+}

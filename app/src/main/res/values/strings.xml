@@ -1,0 +1,85 @@
+<resources>
+    <string name="app_name">ColorTap</string>
+    <string name="app_subtitle">Optical Color-Detection Auto-Clicker</string>
+
+    <!-- Accessibility Service -->
+    <string name="accessibility_service_label">ColorTap Gesture Service</string>
+    <string name="accessibility_service_description">Allows ColorTap to tap at your placed Marker 2 coordinates when Marker 1 detects a dark color transition.</string>
+
+    <!-- Notification -->
+    <string name="notification_channel_name">Screen Capture Monitor</string>
+    <string name="notification_channel_description">Keeps the floating control bar and real-time color sensor running while active.</string>
+    <string name="notification_title_running">ColorTap overlay ready</string>
+    <string name="notification_title_armed">ColorTap monitoring active</string>
+    <string name="notification_text_running">Position Marker 1 &amp; Marker 2, then press Start.</string>
+    <string name="notification_text_armed">Watching Marker 1 for dark pixels to tap Marker 2.</string>
+    <string name="notification_action_close">Close</string>
+
+    <!-- Status labels -->
+    <string name="status_ready">Ready</string>
+    <string name="status_setup_needed">Setup needed</string>
+    <string name="status_overlay_active">Overlay active</string>
+    <string name="status_monitoring">Armed · Watching</string>
+
+    <!-- Permissions Card -->
+    <string name="section_permissions">Required Permissions</string>
+    <string name="perm_overlay_title">Display Over Other Apps</string>
+    <string name="perm_overlay_desc">Draws the floating control bar and draggable Marker 1 &amp; Marker 2 rings.</string>
+    <string name="perm_accessibility_title">Accessibility Service</string>
+    <string name="perm_accessibility_desc">Dispatches fast 20 ms taps at Marker 2 via gesture control.</string>
+    <string name="perm_projection_title">Screen Capture</string>
+    <string name="perm_projection_desc">Reads the exact RGB pixel under Marker 1 in real time.</string>
+    <string name="perm_granted">Enabled</string>
+    <string name="perm_missing">Required</string>
+    <string name="btn_grant">Grant</string>
+    <string name="btn_enable">Enable</string>
+    <string name="btn_authorize">Authorize</string>
+    <string name="btn_reauthorize">Refresh</string>
+
+    <!-- Actions -->
+    <string name="btn_launch_floating">Launch Floating Control</string>
+    <string name="btn_stop_floating">Stop Floating Control</string>
+    <string name="btn_reset_markers">Reset Marker Positions</string>
+    <string name="btn_start">Start</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_close">Close</string>
+
+    <!-- Sensor / Tuning -->
+    <string name="section_telemetry">Live Sensor Readout</string>
+    <string name="section_tuning">Detection Parameters</string>
+    <string name="section_guide">Quick Alignment Guide</string>
+    <string name="label_marker_1">Marker 1 · Sensor</string>
+    <string name="label_marker_2">Marker 2 · Tap Point</string>
+    <string name="label_dark_threshold">Darkness Threshold (R, G, B &lt;)</string>
+    <string name="label_cooldown">Tap Cooldown</string>
+    <string name="label_tap_duration">Tap Pulse Duration</string>
+    <string name="label_taps_fired">Taps Fired</string>
+    <string name="label_sampled_rgb">Sampled RGB</string>
+    <string name="label_awaiting_frame">Waiting for capture</string>
+
+    <!-- Floating overlay -->
+    <string name="floating_status_idle">READY</string>
+    <string name="floating_status_armed">WATCH</string>
+    <string name="cd_floating_drag">Drag floating control bar</string>
+    <string name="cd_floating_start_stop">Start or stop color detection</string>
+    <string name="cd_floating_close">Close floating overlay</string>
+    <string name="cd_app_icon">ColorTap target icon</string>
+    <string name="cd_permission_status">Permission status indicator</string>
+    <string name="cd_marker_1_badge">Red target sensor marker indicator</string>
+    <string name="cd_marker_2_badge">Blue tap point marker indicator</string>
+    <string name="cd_reset_markers">Reset marker coordinates to defaults</string>
+
+    <!-- Guide steps -->
+    <string name="guide_step_1">Grant overlay, accessibility, and screen capture permissions above.</string>
+    <string name="guide_step_2">Place the red ring (Marker 1) over the 12 o\'clock green zone.</string>
+    <string name="guide_step_3">Place the blue circle (Marker 2) over the Stop button at the bottom.</string>
+    <string name="guide_step_4">Press Start on the floating bar. Markers lock and pass taps through while armed.</string>
+
+    <!-- Messages -->
+    <string name="msg_overlay_required">Enable Display Over Other Apps first.</string>
+    <string name="msg_accessibility_required">Enable ColorTap Accessibility Service first.</string>
+    <string name="msg_projection_required">Authorize Screen Capture permission first.</string>
+    <string name="msg_projection_denied">Screen capture permission was denied.</string>
+    <string name="msg_projection_stopped">Screen capture session ended. Re-authorize to monitor again.</string>
+    <string name="msg_markers_reset">Marker positions reset to default layout.</string>
+</resources>

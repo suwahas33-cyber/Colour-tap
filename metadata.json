@@ -1,0 +1,6 @@
+{
+  "name": "ColorTap",
+  "description": "Precision color-detection auto-clicker with draggable target sensor and tap markers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
