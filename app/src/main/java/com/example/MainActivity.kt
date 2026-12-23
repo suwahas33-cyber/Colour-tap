@@ -66,9 +66,12 @@ class MainActivity : ComponentActivity() {
           state = state,
           onRequestOverlay = ::openOverlaySettings,
           onRequestAccessibility = ::openAccessibilitySettings,
+          onOpenAppInfo = ::openAppInfo,
           onRequestProjection = ::requestMediaProjection,
           onLaunchFloatingControl = ::launchFloatingControl,
           onStopFloatingControl = { FloatingWidgetService.stopOverlay(this) },
+          onDetectionModeChange = viewModel::setDetectionMode,
+          onLeadTimeChange = viewModel::setLeadTimeMs,
           onThresholdChange = viewModel::setThreshold,
           onCooldownChange = viewModel::setCooldownMs,
           onTapDurationChange = viewModel::setTapDurationMs,
@@ -100,6 +103,15 @@ class MainActivity : ComponentActivity() {
 
   private fun openAccessibilitySettings() {
     val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+    accessibilitySettingsLauncher.launch(intent)
+  }
+
+  private fun openAppInfo() {
+    val intent =
+      Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:$packageName"),
+      )
     accessibilitySettingsLauncher.launch(intent)
   }
 

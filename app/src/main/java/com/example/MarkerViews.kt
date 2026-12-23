@@ -11,11 +11,20 @@ import android.view.View
 /**
  * Marker 1 (Target Sensor): A draggable red ring/crosshair with a completely
  * transparent center aperture so ImageReader always reads the underlying app's
- * true pixel color rather than the marker itself.
+ * true pixel color rather than the marker itself. Turns emerald-accented when
+ * auto-locked onto the 12 o'clock green+yellow zone.
  */
 class SensorMarkerView(context: Context) : View(context) {
 
   var isArmed: Boolean = false
+    set(value) {
+      if (field != value) {
+        field = value
+        invalidate()
+      }
+    }
+
+  var isAutoLocked: Boolean = false
     set(value) {
       if (field != value) {
         field = value
@@ -74,34 +83,38 @@ class SensorMarkerView(context: Context) : View(context) {
     val cy = height / 2f
     val ringRadius = dp(16f)
 
-    // Dim slightly when locked/pass-through so user clearly sees armed state.
-    val alphaInt = if (isArmed) 165 else 255
-    ringPaint.alpha = alphaInt
-    tickPaint.alpha = alphaInt
-    badgeFillPaint.alpha = alphaInt
-    outerHaloPaint.alpha = if (isArmed) 80 else 140
+    val primaryColor =
+      if (isAutoLocked) Color.parseColor("#FF2ECC71") else Color.parseColor("#FFFF4D4F")
 
-    // Outer dark halo for legibility on both light (like white clock face) & dark screens
+    val alphaInt = if (isArmed) 175 else 255
+    ringPaint.color = primaryColor
+    ringPaint.alpha = alphaInt
+    tickPaint.color = primaryColor
+    tickPaint.alpha = alphaInt
+    badgeFillPaint.color = primaryColor
+    badgeFillPaint.alpha = alphaInt
+    outerHaloPaint.alpha = if (isArmed) 85 else 140
+
+    // Outer dark halo for legibility on both light (white clock face) & dark screens
     canvas.drawCircle(cx, cy, ringRadius, outerHaloPaint)
-    // Primary red ring (inner radius stays 100% clear/transparent for pixel sampling!)
+    // Primary ring (inner radius stays 100% transparent for exact pixel sampling!)
     canvas.drawCircle(cx, cy, ringRadius, ringPaint)
 
     // Four cardinal crosshair ticks strictly OUTSIDE the inner sampling zone
     val tickInner = dp(11.5f)
-    val tickOuter = dp(21f)
-    // Top, Bottom, Left, Right ticks
+    val tickOuter = dp(21.5f)
     canvas.drawLine(cx, cy - tickOuter, cx, cy - tickInner, tickPaint)
     canvas.drawLine(cx, cy + tickInner, cx, cy + tickOuter, tickPaint)
     canvas.drawLine(cx - tickOuter, cy, cx - tickInner, cy, tickPaint)
     canvas.drawLine(cx + tickInner, cy, cx + tickOuter, cy, tickPaint)
 
-    // Number badge "1" tucked at top-right rim
+    // Badge "A" when auto-locked onto 12 zone, or "1" in manual mode
     val badgeRadius = dp(7.5f)
     val bx = cx + dp(16f)
     val by = cy - dp(16f)
     canvas.drawCircle(bx, by, badgeRadius, badgeFillPaint)
     val textY = by - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
-    canvas.drawText("1", bx, textY, badgeTextPaint)
+    canvas.drawText(if (isAutoLocked) "A" else "1", bx, textY, badgeTextPaint)
   }
 
   companion object {

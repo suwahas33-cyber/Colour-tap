@@ -28,10 +28,11 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Foreground service managing the floating control bar, draggable Marker 1 & Marker 2
- * overlays, and the real-time MediaProjection color-detection engine.
+ * overlays, and the real-time MediaProjection color-detection & predictive clock engine.
  */
 class FloatingWidgetService : Service() {
 
@@ -54,6 +55,7 @@ class FloatingWidgetService : Service() {
 
   private var colorMonitor: ScreenColorMonitor? = null
   private var isMonitoring: Boolean = false
+  private var userDraggedMarker2: Boolean = false
 
   private var screenWidth: Int = 1080
   private var screenHeight: Int = 2400
@@ -75,12 +77,15 @@ class FloatingWidgetService : Service() {
     }
 
     if (intent?.action == ACTION_RESET_MARKERS) {
+      userDraggedMarker2 = false
       applyMarkerPositionsFromState()
+      colorMonitor?.requestZoneRescan()
       return START_STICKY
     }
 
     if (intent?.action == ACTION_SYNC_PARAMS) {
-      syncMonitorCoordinates()
+      syncMonitorParameters()
+      updateStatusBadge()
       return START_STICKY
     }
 
@@ -100,8 +105,16 @@ class FloatingWidgetService : Service() {
             AutoClickState.updateSampledColor(r, g, b)
             mainHandler.post { updateLiveColorUi(r, g, b, isDark) }
           },
-          onDarkTriggered = { timestampMs ->
-            handleDarkTrigger(timestampMs)
+          onClockZoneLocked = { geometry ->
+            AutoClickState.updateClockLock(geometry)
+            mainHandler.post { handleClockZoneLocked(geometry) }
+          },
+          onHandTelemetry = { angleDeg, speedDegPerSec ->
+            AutoClickState.updateHandTelemetry(angleDeg, speedDegPerSec)
+            mainHandler.post { updateStatusBadge() }
+          },
+          onTriggerTap = { timestampMs ->
+            handleTapTrigger(timestampMs)
           },
           onProjectionStopped = {
             mainHandler.post {
@@ -133,7 +146,7 @@ class FloatingWidgetService : Service() {
     val markerSizePx = dpToPx(SensorMarkerView.MARKER_SIZE_DP)
     val state = AutoClickState.state.value
 
-    // Marker 1 (Target Sensor - Red Ring / Crosshair)
+    // Marker 1 (Target Sensor - Red Ring / Emerald when Auto-Locked)
     val m1View = SensorMarkerView(this)
     val m1Params =
       createMarkerLayoutParams(
@@ -146,7 +159,7 @@ class FloatingWidgetService : Service() {
     sensorMarkerParams = m1Params
     attachMarkerDragListener(m1View, m1Params) { centerX, centerY ->
       AutoClickState.updateMarker1(this, centerX, centerY, persist = true)
-      syncMonitorCoordinates()
+      syncMonitorParameters()
     }
     windowManager.addView(m1View, m1Params)
 
@@ -162,6 +175,7 @@ class FloatingWidgetService : Service() {
     tapMarkerView = m2View
     tapMarkerParams = m2Params
     attachMarkerDragListener(m2View, m2Params) { centerX, centerY ->
+      userDraggedMarker2 = true
       AutoClickState.updateMarker2(this, centerX, centerY, persist = true)
     }
     windowManager.addView(m2View, m2Params)
@@ -335,7 +349,6 @@ class FloatingWidgetService : Service() {
         return
       }
 
-      // Ensure service is in foreground with mediaProjection type before starting capture.
       startForegroundNotification(isArmed = false)
       val started = monitor.startSession(code, data)
       if (!started) {
@@ -346,7 +359,7 @@ class FloatingWidgetService : Service() {
       }
     }
 
-    // Lock in exact screen coordinates before flipping markers to pass-through mode.
+    // Lock in exact current screen coordinates before flipping markers to pass-through mode.
     val m1Center =
       sensorMarkerView?.let { v ->
         sensorMarkerParams?.let { p -> getViewScreenCenter(v, p) }
@@ -363,7 +376,7 @@ class FloatingWidgetService : Service() {
       AutoClickState.updateMarker2(this, m2Center.first, m2Center.second, persist = true)
     }
 
-    syncMonitorCoordinates()
+    syncMonitorParameters()
     isMonitoring = true
     monitor.setSampling(true)
     AutoClickState.setMonitoring(true)
@@ -379,17 +392,55 @@ class FloatingWidgetService : Service() {
     startForegroundNotification(isArmed = false)
   }
 
-  private fun syncMonitorCoordinates() {
+  private fun syncMonitorParameters() {
     val state = AutoClickState.state.value
     colorMonitor?.updateParameters(
+      mode = state.detectionMode,
       x = state.marker1X,
       y = state.marker1Y,
       threshold = state.darkThreshold,
       cooldownMs = state.cooldownMs,
+      leadTimeMs = state.leadTimeMs,
     )
+    sensorMarkerView?.isAutoLocked =
+      state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && state.isZoneLocked
   }
 
-  private fun handleDarkTrigger(timestampMs: Long) {
+  private fun handleClockZoneLocked(geometry: ClockGeometry?) {
+    val markerSizePx = dpToPx(SensorMarkerView.MARKER_SIZE_DP)
+
+    if (geometry == null) {
+      sensorMarkerView?.isAutoLocked = false
+      updateStatusBadge()
+      return
+    }
+
+    // Automatically snap Marker 1 right to the exact middle of the green+yellow 12 o'clock zone!
+    sensorMarkerView?.let { v ->
+      sensorMarkerParams?.let { p ->
+        p.x = (geometry.zoneCenterX - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0))
+        p.y = (geometry.zoneCenterY - markerSizePx / 2).coerceIn(0, (screenHeight - markerSizePx).coerceAtLeast(0))
+        safeUpdateViewLayout(v, p)
+      }
+      v.isAutoLocked = true
+    }
+
+    // If the user hasn't manually positioned Marker 2, auto-align it onto the detected bottom button!
+    if (!userDraggedMarker2 && geometry.suggestedButtonX != null && geometry.suggestedButtonY != null) {
+      AutoClickState.updateMarker2(this, geometry.suggestedButtonX, geometry.suggestedButtonY, persist = true)
+      tapMarkerView?.let { v ->
+        tapMarkerParams?.let { p ->
+          p.x = (geometry.suggestedButtonX - markerSizePx / 2).coerceIn(0, (screenWidth - markerSizePx).coerceAtLeast(0))
+          p.y = (geometry.suggestedButtonY - markerSizePx / 2).coerceIn(0, (screenHeight - markerSizePx).coerceAtLeast(0))
+          safeUpdateViewLayout(v, p)
+        }
+      }
+    }
+
+    updateStatusBadge()
+  }
+
+  private fun handleTapTrigger(timestampMs: Long) {
     val state = AutoClickState.state.value
     val service = AutoClickAccessibilityService.instance ?: return
 
@@ -415,24 +466,49 @@ class FloatingWidgetService : Service() {
   }
 
   private fun applyArmedStateToUi(armed: Boolean) {
-    // CRITICAL: Set FLAG_NOT_TOUCHABLE on markers when armed so dispatchGesture taps
+    // Set FLAG_NOT_TOUCHABLE on markers when armed so dispatchGesture taps
     // go straight through Marker 2 to the target app's Stop button underneath!
     updateMarkerTouchability(sensorMarkerView, sensorMarkerParams, touchable = !armed)
     updateMarkerTouchability(tapMarkerView, tapMarkerParams, touchable = !armed)
     sensorMarkerView?.isArmed = armed
     tapMarkerView?.isArmed = armed
+    if (!armed) {
+      sensorMarkerView?.isAutoLocked = false
+    }
 
-    statusTextView?.text =
-      getString(if (armed) R.string.floating_status_armed else R.string.floating_status_idle)
-    statusTextView?.setTextColor(
-      Color.parseColor(if (armed) "#FF2ECC71" else "#FFF0F4F8"),
-    )
+    updateStatusBadge()
 
     startStopButton?.apply {
       text = getString(if (armed) R.string.btn_stop else R.string.btn_start)
       setBackgroundResource(if (armed) R.drawable.bg_btn_stop else R.drawable.bg_btn_start)
       setTextColor(Color.parseColor(if (armed) "#FFFFFFFF" else "#FF08140C"))
     }
+  }
+
+  private fun updateStatusBadge() {
+    val state = AutoClickState.state.value
+    val textView = statusTextView ?: return
+
+    val (text, colorHex) =
+      when {
+        !isMonitoring && state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE ->
+          getString(R.string.floating_status_auto_ready) to "#FFF0F4F8"
+        !isMonitoring ->
+          getString(R.string.floating_status_idle) to "#FFF0F4F8"
+        state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && !state.isZoneLocked ->
+          getString(R.string.floating_status_scanning) to "#FFF5A623"
+        state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE && abs(state.angularSpeedDegPerSec) >= 28f -> {
+          val speed = abs(state.angularSpeedDegPerSec).roundToInt()
+          "LOCK ${speed}°/s" to "#FF2ECC71"
+        }
+        state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE ->
+          getString(R.string.floating_status_locked) to "#FF2ECC71"
+        else ->
+          getString(R.string.floating_status_armed) to "#FF2ECC71"
+      }
+
+    textView.text = text
+    textView.setTextColor(Color.parseColor(colorHex))
   }
 
   private fun updateMarkerTouchability(
@@ -468,7 +544,7 @@ class FloatingWidgetService : Service() {
         safeUpdateViewLayout(v, p)
       }
     }
-    syncMonitorCoordinates()
+    syncMonitorParameters()
   }
 
   private fun updateLiveColorUi(r: Int, g: Int, b: Int, isDark: Boolean) {
@@ -500,18 +576,14 @@ class FloatingWidgetService : Service() {
   private fun safeUpdateViewLayout(view: View, params: WindowManager.LayoutParams) {
     try {
       windowManager.updateViewLayout(view, params)
-    } catch (_: IllegalArgumentException) {
-      // View already detached during shutdown.
-    }
+    } catch (_: IllegalArgumentException) {}
   }
 
   private fun removeOverlayView(view: View?) {
     if (view == null) return
     try {
       windowManager.removeView(view)
-    } catch (_: IllegalArgumentException) {
-      // Already removed.
-    }
+    } catch (_: IllegalArgumentException) {}
   }
 
   private fun startForegroundNotification(isArmed: Boolean) {
@@ -591,7 +663,6 @@ class FloatingWidgetService : Service() {
     tapMarkerView = null
 
     AutoClickState.setOverlayActive(false)
-    // Projection tokens cannot be reused after a MediaProjection session stops on Android 14+.
     AutoClickState.clearProjectionToken()
 
     stopForeground(STOP_FOREGROUND_REMOVE)

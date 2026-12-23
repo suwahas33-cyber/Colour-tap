@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -52,6 +53,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.ClickEngineState
+import com.example.DetectionMode
 import com.example.R
 import com.example.ui.theme.ArmedEmerald
 import com.example.ui.theme.HairlineBorder
@@ -66,9 +68,12 @@ fun MainScreen(
   state: ClickEngineState,
   onRequestOverlay: () -> Unit,
   onRequestAccessibility: () -> Unit,
+  onOpenAppInfo: () -> Unit,
   onRequestProjection: () -> Unit,
   onLaunchFloatingControl: () -> Unit,
   onStopFloatingControl: () -> Unit,
+  onDetectionModeChange: (DetectionMode) -> Unit,
+  onLeadTimeChange: (Long) -> Unit,
   onThresholdChange: (Int) -> Unit,
   onCooldownChange: (Long) -> Unit,
   onTapDurationChange: (Long) -> Unit,
@@ -137,6 +142,7 @@ fun MainScreen(
                 state = state,
                 onRequestOverlay = onRequestOverlay,
                 onRequestAccessibility = onRequestAccessibility,
+                onOpenAppInfo = onOpenAppInfo,
                 onRequestProjection = onRequestProjection,
               )
               LaunchControlButton(
@@ -156,6 +162,8 @@ fun MainScreen(
               )
               TuningCard(
                 state = state,
+                onDetectionModeChange = onDetectionModeChange,
+                onLeadTimeChange = onLeadTimeChange,
                 onThresholdChange = onThresholdChange,
                 onCooldownChange = onCooldownChange,
                 onTapDurationChange = onTapDurationChange,
@@ -180,6 +188,7 @@ fun MainScreen(
               state = state,
               onRequestOverlay = onRequestOverlay,
               onRequestAccessibility = onRequestAccessibility,
+              onOpenAppInfo = onOpenAppInfo,
               onRequestProjection = onRequestProjection,
             )
             LaunchControlButton(
@@ -194,6 +203,8 @@ fun MainScreen(
             )
             TuningCard(
               state = state,
+              onDetectionModeChange = onDetectionModeChange,
+              onLeadTimeChange = onLeadTimeChange,
               onThresholdChange = onThresholdChange,
               onCooldownChange = onCooldownChange,
               onTapDurationChange = onTapDurationChange,
@@ -276,6 +287,7 @@ private fun PermissionsCard(
   state: ClickEngineState,
   onRequestOverlay: () -> Unit,
   onRequestAccessibility: () -> Unit,
+  onOpenAppInfo: () -> Unit,
   onRequestProjection: () -> Unit,
 ) {
   val grantedCount =
@@ -319,6 +331,48 @@ private fun PermissionsCard(
       testTag = "enable_accessibility_button",
       onClick = onRequestAccessibility,
     )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !state.hasAccessibilityPermission) {
+      Spacer(modifier = Modifier.height(10.dp))
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = WarningAmberContainer,
+        border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+          Text(
+            text = stringResource(R.string.restricted_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = WarningAmber,
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            text = stringResource(R.string.restricted_steps),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            text = stringResource(R.string.restricted_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Spacer(modifier = Modifier.height(10.dp))
+          OutlinedButton(
+            onClick = onOpenAppInfo,
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_app_info_button"),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.65f)),
+          ) {
+            Text(
+              text = stringResource(R.string.btn_open_app_info),
+              style = MaterialTheme.typography.labelMedium,
+              color = WarningAmber,
+            )
+          }
+        }
+      }
+    }
     HorizontalDivider(
       modifier = Modifier.padding(vertical = 12.dp),
       color = HairlineBorder,
@@ -393,12 +447,43 @@ private fun LaunchControlButton(
 @Composable
 private fun TuningCard(
   state: ClickEngineState,
+  onDetectionModeChange: (DetectionMode) -> Unit,
+  onLeadTimeChange: (Long) -> Unit,
   onThresholdChange: (Int) -> Unit,
   onCooldownChange: (Long) -> Unit,
   onTapDurationChange: (Long) -> Unit,
   onResetMarkers: () -> Unit,
 ) {
   SectionCard(title = stringResource(R.string.section_tuning)) {
+    DetectionModeToggle(
+      selectedMode = state.detectionMode,
+      onModeSelected = onDetectionModeChange,
+    )
+    Spacer(modifier = Modifier.height(14.dp))
+    HorizontalDivider(color = HairlineBorder)
+    Spacer(modifier = Modifier.height(14.dp))
+
+    if (state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE) {
+      ParameterSlider(
+        label = stringResource(R.string.label_lead_time),
+        valueText = "${state.leadTimeMs} ms",
+        value = state.leadTimeMs.toFloat(),
+        valueRange = 0f..150f,
+        testTag = "lead_time_slider",
+        activeColor = ArmedEmerald,
+        onValueChange = { raw ->
+          val snapped = ((raw / 2f).roundToInt() * 2L).coerceIn(0L, 150L)
+          onLeadTimeChange(snapped)
+        },
+      )
+      Text(
+        text = stringResource(R.string.label_lead_time_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Spacer(modifier = Modifier.height(14.dp))
+    }
+
     ParameterSlider(
       label = stringResource(R.string.label_dark_threshold),
       valueText = "< ${state.darkThreshold}",

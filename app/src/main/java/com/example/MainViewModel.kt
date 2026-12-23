@@ -41,6 +41,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     AutoClickState.clearProjectionToken(app.getString(R.string.msg_projection_denied))
   }
 
+  fun setDetectionMode(mode: DetectionMode) {
+    val app = getApplication<Application>()
+    AutoClickState.updateDetectionMode(app, mode)
+    syncRunningServiceParams()
+  }
+
+  fun setLeadTimeMs(leadTimeMs: Long) {
+    val app = getApplication<Application>()
+    AutoClickState.updateLeadTimeMs(app, leadTimeMs)
+    syncRunningServiceParams()
+  }
+
   fun setThreshold(threshold: Int) {
     val app = getApplication<Application>()
     AutoClickState.updateThreshold(app, threshold)

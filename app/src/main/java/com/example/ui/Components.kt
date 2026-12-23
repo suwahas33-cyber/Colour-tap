@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ClickEngineState
+import com.example.DetectionMode
 import com.example.R
 import com.example.ui.theme.ArmedEmerald
 import com.example.ui.theme.ArmedEmeraldContainer
@@ -69,6 +70,8 @@ import com.example.ui.theme.SensorRed
 import com.example.ui.theme.TapBlue
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun OpticalEmblem(modifier: Modifier = Modifier) {
@@ -317,6 +320,101 @@ fun PermissionRow(
 }
 
 @Composable
+fun DetectionModeToggle(
+  selectedMode: DetectionMode,
+  onModeSelected: (DetectionMode) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Column(modifier = modifier.fillMaxWidth()) {
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .clip(RoundedCornerShape(14.dp))
+          .background(MaterialTheme.colorScheme.surfaceVariant)
+          .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp))
+          .padding(4.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      ModeChip(
+        label = stringResource(R.string.mode_auto_clock),
+        selected = selectedMode == DetectionMode.AUTO_CLOCK_ZONE,
+        activeColor = ArmedEmerald,
+        testTag = "mode_auto_clock_button",
+        onClick = { onModeSelected(DetectionMode.AUTO_CLOCK_ZONE) },
+        modifier = Modifier.weight(1f),
+      )
+      ModeChip(
+        label = stringResource(R.string.mode_manual_pixel),
+        selected = selectedMode == DetectionMode.MANUAL_PIXEL,
+        activeColor = TapBlue,
+        testTag = "mode_manual_pixel_button",
+        onClick = { onModeSelected(DetectionMode.MANUAL_PIXEL) },
+        modifier = Modifier.weight(1f),
+      )
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    Text(
+      text =
+        stringResource(
+          if (selectedMode == DetectionMode.AUTO_CLOCK_ZONE) R.string.mode_auto_clock_hint
+          else R.string.mode_manual_pixel_hint,
+        ),
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
+}
+
+@Composable
+private fun ModeChip(
+  label: String,
+  selected: Boolean,
+  activeColor: Color,
+  testTag: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (selected) {
+    Button(
+      onClick = onClick,
+      modifier = modifier.height(48.dp).testTag(testTag),
+      shape = RoundedCornerShape(10.dp),
+      contentPadding = PaddingValues(horizontal = 8.dp),
+      colors =
+        ButtonDefaults.buttonColors(
+          containerColor = activeColor.copy(alpha = 0.22f),
+          contentColor = activeColor,
+        ),
+      border = BorderStroke(1.dp, activeColor.copy(alpha = 0.55f)),
+    ) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        maxLines = 1,
+      )
+    }
+  } else {
+    OutlinedButton(
+      onClick = onClick,
+      modifier = modifier.height(48.dp).testTag(testTag),
+      shape = RoundedCornerShape(10.dp),
+      contentPadding = PaddingValues(horizontal = 8.dp),
+      border = null,
+      colors =
+        ButtonDefaults.outlinedButtonColors(
+          contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+    ) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+@Composable
 fun TelemetryReadoutCard(
   state: ClickEngineState,
   onResetTapCount: () -> Unit,
@@ -402,7 +500,43 @@ fun TelemetryReadoutCard(
       }
     }
 
-    Spacer(modifier = Modifier.height(14.dp))
+    if (state.detectionMode == DetectionMode.AUTO_CLOCK_ZONE) {
+      Spacer(modifier = Modifier.height(12.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        CoordinateBadge(
+          label = stringResource(R.string.label_zone_status),
+          coords =
+            if (state.isZoneLocked) {
+              "${stringResource(R.string.status_zone_locked)} · ${state.detectedZoneWidthPx}px"
+            } else {
+              stringResource(R.string.status_zone_scanning)
+            },
+          dotColor = if (state.isZoneLocked) ArmedEmerald else WarningAmber,
+          dotDescription = "12 o'clock zone lock status",
+          modifier = Modifier.weight(1f),
+        )
+        val angleText =
+          state.currentHandAngleDeg?.let { "${it.roundToInt()}°" } ?: "--°"
+        val speedText =
+          if (abs(state.angularSpeedDegPerSec) >= 28f) {
+            "${abs(state.angularSpeedDegPerSec).roundToInt()}°/s"
+          } else {
+            "IDLE"
+          }
+        CoordinateBadge(
+          label = stringResource(R.string.label_hand_tracking),
+          coords = "$angleText · $speedText",
+          dotColor = if (abs(state.angularSpeedDegPerSec) >= 28f) ArmedEmerald else TapBlue,
+          dotDescription = "Clock hand angle and angular speed",
+          modifier = Modifier.weight(1f),
+        )
+      }
+    }
+
+    Spacer(modifier = Modifier.height(12.dp))
     HorizontalDivider(color = HairlineBorder)
     Spacer(modifier = Modifier.height(12.dp))
 
@@ -413,7 +547,7 @@ fun TelemetryReadoutCard(
       CoordinateBadge(
         label = stringResource(R.string.label_marker_1),
         coords = "${state.marker1X}, ${state.marker1Y}",
-        dotColor = SensorRed,
+        dotColor = if (state.isZoneLocked) ArmedEmerald else SensorRed,
         dotDescription = stringResource(R.string.cd_marker_1_badge),
         modifier = Modifier.weight(1f),
       )

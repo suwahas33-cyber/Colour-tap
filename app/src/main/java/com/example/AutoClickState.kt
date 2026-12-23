@@ -7,25 +7,41 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+enum class DetectionMode {
+  /** Automatically finds the green+yellow 12 o'clock zone and predicts the black hand crossing. */
+  AUTO_CLOCK_ZONE,
+
+  /** Classic mode watching the exact RGB pixel under draggable Marker 1. */
+  MANUAL_PIXEL,
+}
+
 /**
  * Immutable snapshot of the color-detection auto-clicker runtime state.
  */
 data class ClickEngineState(
+  val detectionMode: DetectionMode = DetectionMode.AUTO_CLOCK_ZONE,
   val hasOverlayPermission: Boolean = false,
   val hasAccessibilityPermission: Boolean = false,
   val hasProjectionPermission: Boolean = false,
   val isOverlayActive: Boolean = false,
   val isMonitoring: Boolean = false,
+  val isZoneLocked: Boolean = false,
   val marker1X: Int = 540,
-  val marker1Y: Int = 880,
+  val marker1Y: Int = 966,
   val marker2X: Int = 540,
-  val marker2Y: Int = 2050,
+  val marker2Y: Int = 1966,
   val darkThreshold: Int = DEFAULT_DARK_THRESHOLD,
   val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
   val tapDurationMs: Long = DEFAULT_TAP_DURATION_MS,
+  val leadTimeMs: Long = DEFAULT_LEAD_TIME_MS,
   val lastRed: Int? = null,
   val lastGreen: Int? = null,
   val lastBlue: Int? = null,
+  val currentHandAngleDeg: Float? = null,
+  val angularSpeedDegPerSec: Float = 0f,
+  val detectedZoneWidthPx: Int = 0,
+  val detectedPivotX: Int = 0,
+  val detectedPivotY: Int = 0,
   val tapCount: Int = 0,
   val lastTriggerTimestampMs: Long = 0L,
   val statusMessage: String? = null,
@@ -45,9 +61,10 @@ data class ClickEngineState(
     }
 
   companion object {
-    const val DEFAULT_DARK_THRESHOLD = 60
+    const val DEFAULT_DARK_THRESHOLD = 65
     const val DEFAULT_COOLDOWN_MS = 500L
     const val DEFAULT_TAP_DURATION_MS = 20L
+    const val DEFAULT_LEAD_TIME_MS = 48L
   }
 }
 
@@ -58,6 +75,7 @@ data class ClickEngineState(
  */
 object AutoClickState {
   private const val PREFS_NAME = "colortap_prefs"
+  private const val KEY_MODE = "detection_mode"
   private const val KEY_MARKER_1_X = "marker_1_x"
   private const val KEY_MARKER_1_Y = "marker_1_y"
   private const val KEY_MARKER_2_X = "marker_2_x"
@@ -65,6 +83,7 @@ object AutoClickState {
   private const val KEY_THRESHOLD = "dark_threshold"
   private const val KEY_COOLDOWN = "cooldown_ms"
   private const val KEY_TAP_DURATION = "tap_duration_ms"
+  private const val KEY_LEAD_TIME = "lead_time_ms"
 
   private val _state = MutableStateFlow(ClickEngineState())
   val state: StateFlow<ClickEngineState> = _state.asStateFlow()
@@ -80,16 +99,22 @@ object AutoClickState {
   fun loadPreferences(context: Context, screenWidth: Int, screenHeight: Int) {
     val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val defaultM1X = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
-    // Placed near the 12 o'clock zone of the centered analog clock layout
-    val defaultM1Y = (screenHeight * 0.42f).toInt().coerceAtLeast(200)
+    // Placed at the 12 o'clock green+yellow zone height (~41.3% of screen height)
+    val defaultM1Y = (screenHeight * 0.413f).toInt().coerceAtLeast(200)
     val defaultM2X = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
-    // Placed near the bottom Start/Stop pill button
+    // Placed at the bottom Start/Stop pill button (~84% of screen height)
     val defaultM2Y = (screenHeight * 0.84f).toInt().coerceAtLeast(400)
 
     if (!initializedPrefs) {
       initializedPrefs = true
+      val savedModeName = prefs.getString(KEY_MODE, DetectionMode.AUTO_CLOCK_ZONE.name)
+      val savedMode =
+        runCatching { DetectionMode.valueOf(savedModeName ?: "") }
+          .getOrDefault(DetectionMode.AUTO_CLOCK_ZONE)
+
       _state.update { current ->
         current.copy(
+          detectionMode = savedMode,
           marker1X = prefs.getInt(KEY_MARKER_1_X, defaultM1X),
           marker1Y = prefs.getInt(KEY_MARKER_1_Y, defaultM1Y),
           marker2X = prefs.getInt(KEY_MARKER_2_X, defaultM2X),
@@ -106,6 +131,10 @@ object AutoClickState {
             prefs
               .getLong(KEY_TAP_DURATION, ClickEngineState.DEFAULT_TAP_DURATION_MS)
               .coerceIn(10L, 120L),
+          leadTimeMs =
+            prefs
+              .getLong(KEY_LEAD_TIME, ClickEngineState.DEFAULT_LEAD_TIME_MS)
+              .coerceIn(0L, 150L),
         )
       }
     }
@@ -124,9 +153,28 @@ object AutoClickState {
       it.copy(
         hasProjectionPermission = false,
         isMonitoring = false,
+        isZoneLocked = false,
+        currentHandAngleDeg = null,
+        angularSpeedDegPerSec = 0f,
         statusMessage = message,
       )
     }
+  }
+
+  fun updateDetectionMode(context: Context, mode: DetectionMode) {
+    _state.update {
+      it.copy(
+        detectionMode = mode,
+        isZoneLocked = if (mode == DetectionMode.MANUAL_PIXEL) false else it.isZoneLocked,
+        currentHandAngleDeg = if (mode == DetectionMode.MANUAL_PIXEL) null else it.currentHandAngleDeg,
+        angularSpeedDegPerSec = if (mode == DetectionMode.MANUAL_PIXEL) 0f else it.angularSpeedDegPerSec,
+      )
+    }
+    context.applicationContext
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_MODE, mode.name)
+      .apply()
   }
 
   fun updatePermissions(overlayGranted: Boolean, accessibilityGranted: Boolean) {
@@ -143,9 +191,12 @@ object AutoClickState {
       it.copy(
         isOverlayActive = active,
         isMonitoring = if (!active) false else it.isMonitoring,
+        isZoneLocked = if (!active) false else it.isZoneLocked,
         lastRed = if (!active) null else it.lastRed,
         lastGreen = if (!active) null else it.lastGreen,
         lastBlue = if (!active) null else it.lastBlue,
+        currentHandAngleDeg = if (!active) null else it.currentHandAngleDeg,
+        angularSpeedDegPerSec = if (!active) 0f else it.angularSpeedDegPerSec,
       )
     }
   }
@@ -154,7 +205,36 @@ object AutoClickState {
     _state.update {
       it.copy(
         isMonitoring = monitoring,
+        isZoneLocked = if (!monitoring) false else it.isZoneLocked,
+        currentHandAngleDeg = if (!monitoring) null else it.currentHandAngleDeg,
+        angularSpeedDegPerSec = if (!monitoring) 0f else it.angularSpeedDegPerSec,
         statusMessage = if (monitoring) null else it.statusMessage,
+      )
+    }
+  }
+
+  fun updateClockLock(geometry: ClockGeometry?) {
+    _state.update { current ->
+      if (geometry == null) {
+        current.copy(isZoneLocked = false)
+      } else {
+        current.copy(
+          isZoneLocked = true,
+          marker1X = geometry.zoneCenterX,
+          marker1Y = geometry.zoneCenterY,
+          detectedZoneWidthPx = geometry.zoneWidthPx,
+          detectedPivotX = geometry.pivotX,
+          detectedPivotY = geometry.pivotY,
+        )
+      }
+    }
+  }
+
+  fun updateHandTelemetry(angleDeg: Float?, speedDegPerSec: Float) {
+    _state.update {
+      it.copy(
+        currentHandAngleDeg = angleDeg,
+        angularSpeedDegPerSec = speedDegPerSec,
       )
     }
   }
@@ -185,7 +265,7 @@ object AutoClickState {
 
   fun resetMarkers(context: Context, screenWidth: Int, screenHeight: Int) {
     val m1x = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
-    val m1y = (screenHeight * 0.42f).toInt().coerceAtLeast(200)
+    val m1y = (screenHeight * 0.413f).toInt().coerceAtLeast(200)
     val m2x = (screenWidth * 0.50f).toInt().coerceAtLeast(100)
     val m2y = (screenHeight * 0.84f).toInt().coerceAtLeast(400)
     updateMarker1(context, m1x, m1y, persist = true)
@@ -219,6 +299,16 @@ object AutoClickState {
       .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
       .putLong(KEY_TAP_DURATION, clamped)
+      .apply()
+  }
+
+  fun updateLeadTimeMs(context: Context, leadTimeMs: Long) {
+    val clamped = leadTimeMs.coerceIn(0L, 150L)
+    _state.update { it.copy(leadTimeMs = clamped) }
+    context.applicationContext
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putLong(KEY_LEAD_TIME, clamped)
       .apply()
   }
 

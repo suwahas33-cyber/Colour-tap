@@ -18,12 +18,18 @@ import android.view.WindowManager
 
 /**
  * Manages a real-time MediaProjection + VirtualDisplay + ImageReader pipeline
- * on a dedicated HandlerThread to inspect exact RGB pixel values under Marker 1.
+ * supporting two modes:
+ * 1) AUTO_CLOCK_ZONE: Auto-detects the green+yellow 12 o'clock target zone,
+ *    tracks the rotating black hand's angle & velocity, and predicts tap timing
+ *    with lead-time latency compensation so the hand stops dead-center.
+ * 2) MANUAL_PIXEL: Watches exact RGB values under draggable Marker 1.
  */
 class ScreenColorMonitor(
   private val context: Context,
   private val onColorSampled: (r: Int, g: Int, b: Int, isDark: Boolean) -> Unit,
-  private val onDarkTriggered: (timestampMs: Long) -> Unit,
+  private val onClockZoneLocked: (geometry: ClockGeometry?) -> Unit,
+  private val onHandTelemetry: (angleDeg: Float?, speedDegPerSec: Float) -> Unit,
+  private val onTriggerTap: (timestampMs: Long) -> Unit,
   private val onProjectionStopped: () -> Unit,
 ) {
   private var mediaProjection: MediaProjection? = null
@@ -33,10 +39,17 @@ class ScreenColorMonitor(
   private var backgroundHandler: Handler? = null
 
   @Volatile private var isSampling: Boolean = false
+  @Volatile private var detectionMode: DetectionMode = DetectionMode.AUTO_CLOCK_ZONE
   @Volatile private var targetX: Int = 0
   @Volatile private var targetY: Int = 0
   @Volatile private var darkThreshold: Int = ClickEngineState.DEFAULT_DARK_THRESHOLD
   @Volatile private var cooldownMs: Long = ClickEngineState.DEFAULT_COOLDOWN_MS
+  @Volatile private var leadTimeMs: Long = ClickEngineState.DEFAULT_LEAD_TIME_MS
+
+  private var lockedGeometry: ClockGeometry? = null
+  private val velocityTracker = AngularVelocityTracker()
+  private var lastZoneScanMs: Long = 0L
+  private var consecutiveMissedHandFrames: Int = 0
 
   private var lastTapTimestampMs: Long = 0L
   private var wasDarkPreviousFrame: Boolean = false
@@ -120,17 +133,44 @@ class ScreenColorMonitor(
     }
   }
 
-  fun updateParameters(x: Int, y: Int, threshold: Int, cooldownMs: Long) {
+  fun updateParameters(
+    mode: DetectionMode,
+    x: Int,
+    y: Int,
+    threshold: Int,
+    cooldownMs: Long,
+    leadTimeMs: Long,
+  ) {
+    if (detectionMode != mode) {
+      detectionMode = mode
+      lockedGeometry = null
+      velocityTracker.reset()
+      consecutiveMissedHandFrames = 0
+      lastZoneScanMs = 0L
+      wasDarkPreviousFrame = false
+    }
     targetX = x
     targetY = y
     darkThreshold = threshold.coerceIn(15, 150)
     this.cooldownMs = cooldownMs.coerceIn(100L, 2000L)
+    this.leadTimeMs = leadTimeMs.coerceIn(0L, 150L)
+  }
+
+  fun requestZoneRescan() {
+    lockedGeometry = null
+    velocityTracker.reset()
+    lastZoneScanMs = 0L
+    consecutiveMissedHandFrames = 0
   }
 
   fun setSampling(enabled: Boolean) {
     isSampling = enabled
     if (enabled) {
       wasDarkPreviousFrame = false
+      lockedGeometry = null
+      velocityTracker.reset()
+      lastZoneScanMs = 0L
+      consecutiveMissedHandFrames = 0
     }
   }
 
@@ -149,42 +189,167 @@ class ScreenColorMonitor(
       val buffer = plane.buffer
       val pixelStride = plane.pixelStride
       val rowStride = plane.rowStride
-
-      val clampedX = targetX.coerceIn(0, image.width - 1)
-      val clampedY = targetY.coerceIn(0, image.height - 1)
-      val offset = clampedY * rowStride + clampedX * pixelStride
-
-      if (offset < 0 || offset + 2 >= buffer.limit()) return
-
-      val red = buffer.get(offset).toInt() and 0xFF
-      val green = buffer.get(offset + 1).toInt() and 0xFF
-      val blue = buffer.get(offset + 2).toInt() and 0xFF
-
-      val threshold = darkThreshold
-      val isDark = red < threshold && green < threshold && blue < threshold
       val now = SystemClock.elapsedRealtime()
 
-      // Throttle UI telemetry callbacks to ~15 fps to avoid main-thread churn
-      if (now - lastUiUpdateMs >= UI_THROTTLE_MS || (isDark && !wasDarkPreviousFrame)) {
-        lastUiUpdateMs = now
-        onColorSampled(red, green, blue, isDark)
+      if (detectionMode == DetectionMode.AUTO_CLOCK_ZONE) {
+        processAutoClockFrame(
+          buffer = buffer,
+          width = image.width,
+          height = image.height,
+          pixelStride = pixelStride,
+          rowStride = rowStride,
+          now = now,
+        )
+      } else {
+        processManualPixelFrame(
+          buffer = buffer,
+          width = image.width,
+          height = image.height,
+          pixelStride = pixelStride,
+          rowStride = rowStride,
+          now = now,
+        )
       }
-
-      // Edge-trigger when entering dark + enforce cooldown to prevent double-taps
-      if (isDark && !wasDarkPreviousFrame && (now - lastTapTimestampMs >= cooldownMs)) {
-        lastTapTimestampMs = now
-        onDarkTriggered(now)
-      }
-
-      wasDarkPreviousFrame = isDark
     } finally {
       image.close()
     }
   }
 
+  private fun processAutoClockFrame(
+    buffer: java.nio.ByteBuffer,
+    width: Int,
+    height: Int,
+    pixelStride: Int,
+    rowStride: Int,
+    now: Long,
+  ) {
+    var geometry = lockedGeometry
+    val shouldScan =
+      geometry == null ||
+        (consecutiveMissedHandFrames >= 25 && now - lastZoneScanMs >= ZONE_RESCAN_INTERVAL_MS)
+
+    if (shouldScan && now - lastZoneScanMs >= 260L) {
+      lastZoneScanMs = now
+      val detected =
+        ClockTargetDetector.detectClockTarget(
+          buffer = buffer,
+          width = width,
+          height = height,
+          pixelStride = pixelStride,
+          rowStride = rowStride,
+          darkThreshold = darkThreshold,
+        )
+      if (detected != null) {
+        geometry = detected
+        lockedGeometry = detected
+        targetX = detected.zoneCenterX
+        targetY = detected.zoneCenterY
+        consecutiveMissedHandFrames = 0
+        velocityTracker.reset()
+        onClockZoneLocked(detected)
+      } else if (lockedGeometry != null && consecutiveMissedHandFrames >= 45) {
+        lockedGeometry = null
+        geometry = null
+        onClockZoneLocked(null)
+      }
+    }
+
+    val activeGeo = geometry ?: return
+
+    // Sample the exact center pixel of the locked green+yellow 12 o'clock zone for UI telemetry.
+    val sampleOffset =
+      activeGeo.zoneCenterY.coerceIn(0, height - 1) * rowStride +
+        activeGeo.zoneCenterX.coerceIn(0, width - 1) * pixelStride
+    if (sampleOffset >= 0 && sampleOffset + 2 < buffer.limit()) {
+      val r = buffer.get(sampleOffset).toInt() and 0xFF
+      val g = buffer.get(sampleOffset + 1).toInt() and 0xFF
+      val b = buffer.get(sampleOffset + 2).toInt() and 0xFF
+      val isDark = r < darkThreshold && g < darkThreshold && b < darkThreshold
+      if (now - lastUiUpdateMs >= UI_THROTTLE_MS) {
+        onColorSampled(r, g, b, isDark)
+      }
+    }
+
+    // Track rotating black hand angle along the clean white inner ring.
+    val handAngle =
+      ClockTargetDetector.detectHandAngleDeg(
+        buffer = buffer,
+        width = width,
+        height = height,
+        pixelStride = pixelStride,
+        rowStride = rowStride,
+        geometry = activeGeo,
+        darkThreshold = darkThreshold,
+      )
+
+    if (handAngle == null) {
+      consecutiveMissedHandFrames++
+      if (now - lastUiUpdateMs >= UI_THROTTLE_MS) {
+        lastUiUpdateMs = now
+        onHandTelemetry(null, velocityTracker.currentVelocityDegPerSec)
+      }
+      return
+    }
+
+    consecutiveMissedHandFrames = 0
+    val shouldTap =
+      velocityTracker.updateAndShouldTrigger(
+        timestampMs = now,
+        currentAngleDeg = handAngle,
+        targetAngleDeg = activeGeo.targetAngleDeg,
+        leadTimeMs = leadTimeMs,
+      )
+
+    if (shouldTap && (now - lastTapTimestampMs >= cooldownMs)) {
+      lastTapTimestampMs = now
+      onTriggerTap(now)
+    }
+
+    if (now - lastUiUpdateMs >= UI_THROTTLE_MS || shouldTap) {
+      lastUiUpdateMs = now
+      onHandTelemetry(handAngle, velocityTracker.currentVelocityDegPerSec)
+    }
+  }
+
+  private fun processManualPixelFrame(
+    buffer: java.nio.ByteBuffer,
+    width: Int,
+    height: Int,
+    pixelStride: Int,
+    rowStride: Int,
+    now: Long,
+  ) {
+    val clampedX = targetX.coerceIn(0, width - 1)
+    val clampedY = targetY.coerceIn(0, height - 1)
+    val offset = clampedY * rowStride + clampedX * pixelStride
+
+    if (offset < 0 || offset + 2 >= buffer.limit()) return
+
+    val red = buffer.get(offset).toInt() and 0xFF
+    val green = buffer.get(offset + 1).toInt() and 0xFF
+    val blue = buffer.get(offset + 2).toInt() and 0xFF
+
+    val threshold = darkThreshold
+    val isDark = red < threshold && green < threshold && blue < threshold
+
+    if (now - lastUiUpdateMs >= UI_THROTTLE_MS || (isDark && !wasDarkPreviousFrame)) {
+      lastUiUpdateMs = now
+      onColorSampled(red, green, blue, isDark)
+    }
+
+    if (isDark && !wasDarkPreviousFrame && (now - lastTapTimestampMs >= cooldownMs)) {
+      lastTapTimestampMs = now
+      onTriggerTap(now)
+    }
+
+    wasDarkPreviousFrame = isDark
+  }
+
   fun release() {
     isSampling = false
     wasDarkPreviousFrame = false
+    lockedGeometry = null
+    velocityTracker.reset()
 
     val display = virtualDisplay
     virtualDisplay = null
@@ -234,5 +399,6 @@ class ScreenColorMonitor(
   companion object {
     private const val TAG = "ScreenColorMonitor"
     private const val UI_THROTTLE_MS = 66L
+    private const val ZONE_RESCAN_INTERVAL_MS = 900L
   }
 }
